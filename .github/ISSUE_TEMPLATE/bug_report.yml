@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a bug in RayLens viewer, MCP server, texture resolver, or pinning workflow
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open a .glb / .fbx model with `open_model`
+        2. Switch to ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: MCP Host
+      options:
+        - Google Antigravity
+        - Claude Desktop
+        - Cursor
+        - Standalone Browser / Other
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: 3D Asset Format
+      options:
+        - ".glb / .gltf"
+        - ".fbx (Direct FBXLoader)"
+        - ".fbx (Blender GLB Cache)"
+        - ".obj"
+        - ".stl"
+        - "Not asset-specific"
+  - type: input
+    id: env
+    attributes:
+      label: Environment (OS, Node.js, Blender, Obsidian Prism)
+      placeholder: "macOS 15.x, Node 22.x, Blender 4.3 (optional), Obsidian Prism enabled/disabled"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / Error Output
+      description: Paste any relevant MCP stderr logs or browser console messages (remove personal paths).
+      render: text

@@ -127,8 +127,31 @@ function collectCandidateDirs(modelDir: string): {
   const parentDir = path.dirname(modelDir);
   const grandParent = path.dirname(parentDir);
 
-  const uniq = (list: string[]) =>
-    Array.from(new Set(list.map((d) => path.resolve(d)))).filter((d) => fs.existsSync(d));
+  const uniq = (list: string[]) => {
+    const out: string[] = [];
+    const seenKeys = new Set<string>();
+    for (const raw of list) {
+      const resolved = path.resolve(raw);
+      if (!fs.existsSync(resolved)) continue;
+      let canonical = resolved;
+      try {
+        canonical = fs.realpathSync(resolved);
+      } catch {
+        // fallback to resolved
+      }
+      let key = canonical.toLowerCase();
+      try {
+        const st = fs.statSync(canonical);
+        if (st.dev && st.ino) key = `${st.dev}:${st.ino}`;
+      } catch {
+        // fallback to lowercase path
+      }
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      out.push(canonical);
+    }
+    return out;
+  };
 
   return {
     textureDirs: uniq([
@@ -279,7 +302,7 @@ function scoreNameMatch(modelStem: string, modelTokens: string[], candidateName:
   // Require strong overlap if multiple tokens exist
   const ratio = hits / Math.min(modelTokens.length, candTokens.length);
   if (hits >= 2) return 55 + hits * 15;
-  // Single distinctive token match (e.g. "lambo" in "ship_lambo_diablo_yacht" and "Mat_FleetV4_LamboBody")
+  // Single distinctive token match (e.g. "cruiser" in "ship_sport_cruiser" and "Mat_CruiserBody")
   const matchedDistinctive = modelTokens.some(
     (mt) => mt.length >= 4 && candTokens.some((ct) => ct.startsWith(mt) || mt.startsWith(ct))
   );
@@ -350,7 +373,7 @@ export function resolveAssetCompanionFiles(
     }
 
     candidateMats.sort((a, b) => b.score - a.score);
-    // Keep materials within a reasonable score band of the best match (allows multi-material hulls like LamboBody + LamboHullBase)
+    // Keep materials within a reasonable score band of the best match (allows multi-material hulls like Body + HullBase)
     const bestScore = candidateMats[0]?.score ?? 0;
     const minKeep = bestScore >= 95 ? 70 : 50;
 

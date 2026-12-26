@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new viewport mode, lighting preset, format enhancement, or agent workflow tool
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Gap
+      description: Describe the 3D review or Human ↔ AI task you want to make faster or clearer.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should RayLens behave in the UI and/or MCP tool layer?
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Context & Performance Notes
+      description: Does this keep the model-visible MCP tool count small and the single-file viewer bundle under 10 MiB?

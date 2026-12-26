@@ -583,6 +583,7 @@ export class SceneManager {
   }
 
   public projectPinsToScreen(pins: PinRecord[]): ProjectedPinMarker[] {
+    this.camera.updateMatrixWorld();
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     const vec = new THREE.Vector3();

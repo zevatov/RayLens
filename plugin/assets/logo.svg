@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="rl-bg" x1="14" y1="12" x2="114" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171926"/>
+      <stop offset="100%" stop-color="#0D0E14"/>
+    </linearGradient>
+    <linearGradient id="rl-ring" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9A88FF"/>
+      <stop offset="50%" stop-color="#6B7BFF"/>
+      <stop offset="100%" stop-color="#38D4C2"/>
+    </linearGradient>
+    <linearGradient id="rl-top" x1="64" y1="26" x2="64" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A89CFF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#636DF2" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="rl-left" x1="32" y1="45" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A55B8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#272D5E" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="rl-right" x1="96" y1="45" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#35C4B6" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#28588A" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="rl-ray" x1="22" y1="24" x2="68" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.1"/>
+      <stop offset="65%" stop-color="#C8BFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#5CF2DF" stop-opacity="1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer badge with ~10% safe margin -->
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#rl-bg)" stroke="url(#rl-ring)" stroke-width="2.75"/>
+
+  <!-- Subtle optical lens aperture arc -->
+  <circle cx="64" cy="64" r="40" stroke="#7E86FF" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="6 5"/>
+
+  <!-- Isometric 3D mesh prism -->
+  <polygon points="64,29 94,46.5 64,64 34,46.5" fill="url(#rl-top)" stroke="#DCE1FF" stroke-opacity="0.65" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="34,46.5 64,64 64,99 34,81.5" fill="url(#rl-left)" stroke="#B7BFFF" stroke-opacity="0.45" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="94,46.5 94,81.5 64,99 64,64" fill="url(#rl-right)" stroke="#8EF0E4" stroke-opacity="0.55" stroke-width="1.5" stroke-linejoin="round"/>
+
+  <!-- Subtle wireframe facet lines inside prism -->
+  <line x1="64" y1="29" x2="64" y2="64" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1"/>
+  <line x1="34" y1="46.5" x2="94" y2="46.5" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+
+  <!-- Raycast beam hitting precision UV pin center -->
+  <line x1="23" y1="25" x2="64" y2="64" stroke="url(#rl-ray)" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Target surface pin & 3D sphere reticle -->
+  <circle cx="64" cy="64" r="11.5" stroke="#66F2E0" stroke-opacity="0.72" stroke-width="1.75" fill="#66F2E0" fill-opacity="0.14"/>
+  <circle cx="64" cy="64" r="4.6" fill="#FFFFFF"/>
+  <circle cx="64" cy="64" r="2.2" fill="#6B7BFF"/>
+</svg>

@@ -1,0 +1,199 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Document, NodeIO } from '@gltf-transform/core';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const SERVER_BIN = path.join(REPO_ROOT, 'packages/server/dist/index.js');
+const VIEWER_HTML = path.join(REPO_ROOT, 'packages/viewer/dist/index.html');
+
+async function createSampleGlb(outPath: string): Promise<void> {
+  const doc = new Document();
+  const buf = doc.createBuffer();
+  const pos = doc
+    .createAccessor()
+    .setType('VEC3')
+    .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+    .setBuffer(buf);
+  const norm = doc
+    .createAccessor()
+    .setType('VEC3')
+    .setArray(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]))
+    .setBuffer(buf);
+  const uv = doc
+    .createAccessor()
+    .setType('VEC2')
+    .setArray(new Float32Array([0, 0, 1, 0, 0, 1]))
+    .setBuffer(buf);
+  const indices = doc
+    .createAccessor()
+    .setType('SCALAR')
+    .setArray(new Uint16Array([0, 1, 2]))
+    .setBuffer(buf);
+
+  const mat = doc.createMaterial('SampleMat').setBaseColorFactor([0.3, 0.5, 0.9, 1]);
+  const prim = doc
+    .createPrimitive()
+    .setAttribute('POSITION', pos)
+    .setAttribute('NORMAL', norm)
+    .setAttribute('TEXCOORD_0', uv)
+    .setIndices(indices)
+    .setMaterial(mat);
+  const mesh = doc.createMesh('SampleTri').addPrimitive(prim);
+  const node = doc.createNode('SampleNode').setMesh(mesh);
+  doc.createScene('Scene').addChild(node);
+
+  const io = new NodeIO();
+  await io.write(outPath, doc);
+}
+
+describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of tempDirs) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+    tempDirs.length = 0;
+  });
+
+  it('registers 6 model-visible + 8 app-only tools, serves single-file HTML <10 MiB, and runs full pin lifecycle', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-mcp-e2e-'));
+    const dataDir = path.join(workspace, '.data');
+    tempDirs.push(workspace);
+
+    const glbPath = path.join(workspace, 'demo_triangle.glb');
+    await createSampleGlb(glbPath);
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        SERVER_BIN,
+        '--workspace',
+        workspace,
+        '--data-dir',
+        dataDir,
+        '--viewer-html',
+        VIEWER_HTML,
+      ],
+    });
+    const client = new Client({ name: 'raylens-test-client', version: '0.1.0' });
+    await client.connect(transport);
+
+    try {
+      // 1. Check tool count & visibility split
+      const toolsResp = await client.listTools();
+      const modelTools = toolsResp.tools.filter((t) => {
+        const uiMeta = (t._meta as { ui?: { visibility?: string[] } } | undefined)?.ui;
+        return !(uiMeta?.visibility?.length === 1 && uiMeta.visibility[0] === 'app');
+      });
+      const appOnlyTools = toolsResp.tools.filter((t) => {
+        const uiMeta = (t._meta as { ui?: { visibility?: string[] } } | undefined)?.ui;
+        return uiMeta?.visibility?.length === 1 && uiMeta.visibility[0] === 'app';
+      });
+
+      expect(modelTools.map((t) => t.name).sort()).toEqual([
+        'capture_view',
+        'control_view',
+        'get_pins',
+        'list_models',
+        'open_model',
+        'resolve_pin',
+      ]);
+      expect(appOnlyTools.length).toBe(8);
+
+      // 2. Check UI Resource MIME & < 10 MiB limit
+      const uiRes = await client.readResource({ uri: 'ui://raylens/viewer.html' });
+      expect(uiRes.contents[0].mimeType).toBe('text/html;profile=mcp-app');
+      const htmlText = 'text' in uiRes.contents[0] ? uiRes.contents[0].text : '';
+      expect(Buffer.byteLength(htmlText, 'utf8')).toBeLessThan(10 * 1024 * 1024);
+      expect(htmlText).toContain('<!doctype html');
+
+      // 3. Call open_model({}) — Antigravity aux_pane zero-arg boot contract
+      const emptyOpen = await client.callTool({ name: 'open_model', arguments: {} });
+      expect(emptyOpen.isError).not.toBe(true);
+      const emptyPayload = emptyOpen.structuredContent as { recentModels: Array<{ name: string }> };
+      expect(emptyPayload.recentModels.some((m) => m.name === 'demo_triangle.glb')).toBe(true);
+
+      // 4. Call open_model({ path }) — compact response (< 32 KB)
+      const openResp = await client.callTool({
+        name: 'open_model',
+        arguments: { path: glbPath },
+      });
+      expect(openResp.isError).not.toBe(true);
+      const rawOpenBytes = Buffer.byteLength(JSON.stringify(openResp), 'utf8');
+      expect(rawOpenBytes).toBeLessThan(32 * 1024);
+
+      const openData = openResp.structuredContent as {
+        manifest: { assetId: string; stats: { triangles: number }; geometry: { totalChunks: number } };
+      };
+      expect(openData.manifest.stats.triangles).toBe(1);
+
+      // 5. Fetch binary geometry chunk via app_fetch_asset_chunk (< 1 MiB)
+      const chunkResp = await client.callTool({
+        name: 'app_fetch_asset_chunk',
+        arguments: { assetId: openData.manifest.assetId, lodIndex: 0, chunkIndex: 0 },
+      });
+      expect(chunkResp.isError).not.toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(chunkResp), 'utf8')).toBeLessThan(1024 * 1024);
+      const chunkData = chunkResp.structuredContent as { base64: string; totalChunks: number };
+      expect(Buffer.from(chunkData.base64, 'base64').subarray(0, 4).toString('ascii')).toBe('glTF');
+
+      // 6. Save pin via app_save_pin & retrieve via get_pins
+      const saveResp = await client.callTool({
+        name: 'app_save_pin',
+        arguments: {
+          pin: {
+            mode: 'point',
+            status: 'open',
+            tags: ['geometry'],
+            note: 'Check silhouette corner',
+            modelPath: glbPath,
+            modelName: 'demo_triangle.glb',
+            objectName: 'SampleNode',
+            hierarchyPath: 'Scene/SampleNode',
+            logicalRootPath: 'Scene',
+            hitType: 'mesh',
+            hasWorldHit: true,
+            worldHitPoint: { x: 0.25, y: 0.25, z: 0 },
+            worldHitNormal: { x: 0, y: 0, z: 1 },
+            hitDistance: 2.0,
+            camera: {
+              valid: true,
+              position: { x: 0.5, y: 0.5, z: 2 },
+              target: { x: 0.5, y: 0.5, z: 0 },
+              fieldOfView: 42,
+            },
+          },
+        },
+      });
+      expect(saveResp.isError).not.toBe(true);
+
+      const pinsResp = await client.callTool({ name: 'get_pins', arguments: { status: 'open' } });
+      const pinsData = pinsResp.structuredContent as { openCount: number; pins: Array<{ id: string }> };
+      expect(pinsData.openCount).toBe(1);
+      expect(pinsData.pins[0].id).toBe('pin_001');
+
+      // 7. Control view + resolve pin
+      const ctrlResp = await client.callTool({
+        name: 'control_view',
+        arguments: { renderMode: 'clay', explode: 0.4, lightPreset: 'night' },
+      });
+      expect(ctrlResp.isError).not.toBe(true);
+
+      const resResp = await client.callTool({
+        name: 'resolve_pin',
+        arguments: { pinId: 'pin_001', status: 'fixed', resolutionNote: 'Smoothed bevel', verify: false },
+      });
+      expect(resResp.isError).not.toBe(true);
+      const resolvedData = resResp.structuredContent as { status: string };
+      expect(resolvedData.status).toBe('fixed');
+    } finally {
+      await client.close();
+    }
+  }, 20000);
+});

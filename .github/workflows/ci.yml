@@ -1,0 +1,38 @@
+name: RayLens CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all packages
+        run: npm run typecheck
+
+      - name: Build shared, viewer, and server
+        run: npm run build
+
+      - name: Verify single-file HTML bundle (< 10 MiB, 0 external URLs)
+        run: npm run bundle:check
+
+      - name: Verify Zero-Leak security hygiene
+        run: npm run security:check
+
+      - name: Run unit & MCP stdio integration tests
+        run: npm test

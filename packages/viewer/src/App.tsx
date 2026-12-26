@@ -330,6 +330,10 @@ export function App() {
         sm.camera.position.set(pos[0], pos[1], pos[2]);
         sm.controls.target.set(target[0], target[1], target[2]);
         sm.controls.update();
+        sm.camera.updateMatrixWorld();
+        if (pinsRef.current.length > 0) {
+          setProjectedPins(sm.projectPinsToScreen(pinsRef.current));
+        }
         sm.markDirty();
       },
       loadDemo: () => loadDemoProbe(),
