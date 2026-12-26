@@ -1,0 +1,28 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# RayLens Local Review Data & Caches
+.raylens/
+.cache/
+*.glb.cache
+
+# Environment & Secrets (Zero-Leak Policy)
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*.keystore
+*.cer
+*.crt
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+npm-debug.log*

@@ -1,0 +1,31 @@
+{
+  "name": "raylens",
+  "version": "0.1.0",
+  "description": "Fast, local-first 3D WebGL model viewer and visual review/pinning MCP App (SEP-1865) for Google Antigravity, Claude Desktop, and Cursor.",
+  "license": "MIT",
+  "author": "Stanislav Zevatov <https://github.com/zevatov>",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/viewer"
+  ],
+  "scripts": {
+    "build": "npm run build -w @raylens/shared && npm run build -w @raylens/viewer && npm run build -w @raylens/server",
+    "build:shared": "npm run build -w @raylens/shared",
+    "build:viewer": "npm run build -w @raylens/viewer",
+    "build:server": "npm run build -w @raylens/server",
+    "dev:viewer": "npm run dev -w @raylens/viewer",
+    "typecheck": "npm run typecheck -w @raylens/shared && npm run typecheck -w @raylens/server && npm run typecheck -w @raylens/viewer",
+    "test": "vitest run",
+    "bundle:check": "node scripts/check-bundle.mjs",
+    "security:check": "node scripts/security-check.mjs",
+    "install:plugin": "bash scripts/install-plugin.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

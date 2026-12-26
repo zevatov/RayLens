@@ -1,0 +1,1151 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { Vector3 } from 'three';
+import { X } from 'lucide-preact';
+import type {
+  AssetManifest,
+  CameraPresetName,
+  OpenModelToolOutput,
+  PinMode,
+  PinRecord,
+  PinStatus,
+  PinTag,
+  TextureQualityTier,
+  WorkspaceModelEntry,
+} from '@raylens/shared';
+import { createEmptyUvHit } from '@raylens/shared';
+import { McpAppBridge, type HostCapabilityFlags } from './app/McpAppBridge.js';
+import { ThemeEngine } from './app/ThemeEngine.js';
+import type { AnimationStateSnapshot } from './engine/AnimationRig.js';
+import type { SurfacePickHit } from './engine/BvhPicker.js';
+import type { OutlinerPartItem } from './engine/ExplodeController.js';
+import type { LightingSettings } from './engine/LightingRig.js';
+import type { InspectorTextureEntry } from './engine/ModelLoader.js';
+import { SceneManager, type ProjectedPinMarker, type SceneStatsSnapshot } from './engine/SceneManager.js';
+import type { DisplayState } from './engine/ShaderModes.js';
+import { AnimBar } from './ui/AnimBar.js';
+import { DisplayDrawer } from './ui/DisplayDrawer.js';
+import { FilePickerModal } from './ui/FilePickerModal.js';
+import { HudOverlay } from './ui/HudOverlay.js';
+import { OutlinerPanel } from './ui/OutlinerPanel.js';
+import { PinDrawer } from './ui/PinDrawer.js';
+import { TextureInspector } from './ui/TextureInspector.js';
+import { TopBar, type ActiveDrawer } from './ui/TopBar.js';
+
+const ALL_TAGS: PinTag[] = ['texture', 'geometry', 'uv', 'recolor', 'rig/anim', 'lighting'];
+
+interface PendingPinDraft {
+  mode: PinMode;
+  hit?: SurfacePickHit;
+  part?: OutlinerPartItem;
+  areaRect?: { x: number; y: number; width: number; height: number };
+  areaNormRect?: { x: number; y: number; width: number; height: number };
+  areaParts?: string[];
+  screenPoint: { x: number; y: number };
+  normalizedScreenPoint: { x: number; y: number };
+  beforePngBase64: string;
+}
+
+export function App() {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<SceneManager | null>(null);
+  const themeRef = useRef<ThemeEngine | null>(null);
+  const bridgeRef = useRef<McpAppBridge | null>(null);
+
+  const [capabilities, setCapabilities] = useState<HostCapabilityFlags>({
+    connected: false,
+    serverTools: false,
+    canMessage: false,
+    canUpdateContext: false,
+    canOpenLinks: false,
+  });
+  const [prismDetected, setPrismDetected] = useState(false);
+
+  const [manifest, setManifest] = useState<AssetManifest | null>(null);
+  const [recentModels, setRecentModels] = useState<WorkspaceModelEntry[]>([]);
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const [showFilePicker, setShowFilePicker] = useState(false);
+
+  const [loadingStage, setLoadingStage] = useState<string | null>(null);
+  const [loadingPct, setLoadingPct] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [stats, setStats] = useState<SceneStatsSnapshot | null>(null);
+  const [parts, setParts] = useState<OutlinerPartItem[]>([]);
+  const [textures, setTextures] = useState<InspectorTextureEntry[]>([]);
+  const [explode, setExplode] = useState(0);
+  const [selectedPartUuid, setSelectedPartUuid] = useState<string | null>(null);
+  const [lodIndex, setLodIndex] = useState(0);
+  const [textureTier, setTextureTier] = useState<TextureQualityTier>('2k');
+  const [refSplitUrl, setRefSplitUrl] = useState<string | null>(null);
+
+  const [display, setDisplay] = useState<DisplayState>({
+    renderMode: 'lit',
+    channel: null,
+    normalMapInSolid: true,
+    wireframe: false,
+    wireframeOnly: false,
+    wireframeAlpha: 0.35,
+  });
+  const [lighting, setLighting] = useState<LightingSettings>({
+    preset: 'unity_urp',
+    sunAzimuth: 42,
+    sunElevation: 48,
+    intensity: 1,
+    exposure: 1.05,
+    shadows: true,
+    toneMapping: 'aces',
+    background: 'theme',
+  });
+  const [helpers, setHelpers] = useState({ showGrid: true, showBounds: false, showScaleRef: false });
+  const [anim, setAnim] = useState<AnimationStateSnapshot>({
+    hasRigOrAnim: false,
+    clips: [],
+    activeClipIndex: 0,
+    playing: false,
+    time: 0,
+    duration: 0,
+    speed: 1,
+    loopMode: 'repeat',
+    bindPose: false,
+    skeletonVisible: false,
+    bones: [],
+  });
+
+  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
+  const [activePinMode, setActivePinMode] = useState<PinMode | null>(null);
+  const [pins, setPins] = useState<PinRecord[]>([]);
+  const [projectedPins, setProjectedPins] = useState<ProjectedPinMarker[]>([]);
+  const [pendingPin, setPendingPin] = useState<PendingPinDraft | null>(null);
+  const [draftNote, setDraftNote] = useState('');
+  const [draftTags, setDraftTags] = useState<PinTag[]>(['texture']);
+
+  // Area marquee drag state
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const areaDragRef = useRef<{ active: boolean; sx: number; sy: number } | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Sync revisions for app_poll_state
+  const pollRevRef = useRef({ assetRev: 1, themeRev: 0, cmdId: 0, pinsRev: 0 });
+  const manifestRef = useRef<AssetManifest | null>(null);
+  const pinsRef = useRef<PinRecord[]>([]);
+  const textureTierRef = useRef<TextureQualityTier>('2k');
+  manifestRef.current = manifest;
+  pinsRef.current = pins;
+  textureTierRef.current = textureTier;
+
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (msg: string, ms = 2600) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), ms);
+  };
+
+  const loadDemoProbe = () => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    const bundle = sm.loader.createProceduralShowcaseBundle();
+    const res = sm.mountBundle(bundle, { preserveCameraView: false });
+    setManifest(null);
+    setStats(res.stats);
+    setParts(res.parts);
+    setTextures(res.textures);
+    setAnim(res.anim);
+    setShowFilePicker(false);
+    setRefSplitUrl(null);
+    showToast('Loaded Demo Probe (Procedural PBR + Animation)');
+  };
+
+  const loadManifestIntoScene = async (
+    nextManifest: AssetManifest,
+    targetLod = 0,
+    tierOverride?: TextureQualityTier,
+    preserveCameraOverride?: boolean
+  ) => {
+    const sm = sceneRef.current;
+    const bridge = bridgeRef.current;
+    if (!sm || !bridge) return;
+
+    const effectiveTier = tierOverride ?? nextManifest.defaultTextureTier;
+    setTextureTier(effectiveTier);
+    setLodIndex(targetLod);
+    setLoadingStage(`Loading ${nextManifest.name}…`);
+    setLoadingPct(5);
+
+    try {
+      const bundle = await sm.loader.loadFromManifest(
+        nextManifest,
+        targetLod,
+        bridge,
+        effectiveTier,
+        (stage, pct) => {
+          setLoadingStage(stage);
+          setLoadingPct(pct);
+        }
+      );
+      const res = sm.mountBundle(bundle, {
+        preserveCameraView: preserveCameraOverride ?? nextManifest.preserveCameraView,
+      });
+      setStats(res.stats);
+      setParts(res.parts);
+      setTextures(res.textures);
+      setAnim(res.anim);
+      setExplode(0);
+      setShowFilePicker(false);
+      pollRevRef.current.assetRev = nextManifest.revision;
+      if (nextManifest.conversionMessage) {
+        showToast(nextManifest.conversionMessage, 2400);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Load error: ${msg}`, 4500);
+    } finally {
+      setLoadingStage(null);
+    }
+  };
+
+  const applyOpenModelResult = async (output: OpenModelToolOutput) => {
+    setRecentModels(output.recentModels || []);
+    setWorkspaceRoot(output.workspaceRoot || '');
+    setPins(output.pins || []);
+    if (output.theme) {
+      themeRef.current?.applyPrismProfile(output.theme);
+      pollRevRef.current.themeRev = output.theme.revision;
+    }
+
+    if (!output.manifest) {
+      setManifest(null);
+      setShowFilePicker(true);
+      return;
+    }
+
+    setManifest(output.manifest);
+    await loadManifestIntoScene(output.manifest, 0);
+
+    if (output.initialView && sceneRef.current) {
+      const applied = sceneRef.current.applyControlPayload(output.initialView, output.pins || []);
+      if (applied.display) setDisplay(applied.display);
+      if (applied.lighting) setLighting(applied.lighting);
+      if (applied.explode !== undefined) setExplode(applied.explode);
+      if (applied.parts) setParts(applied.parts);
+      if (applied.anim) setAnim(applied.anim);
+    }
+  };
+
+  // Boot Three.js + ThemeEngine + MCP App Bridge
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const themeEngine = new ThemeEngine();
+    const sm = new SceneManager(el);
+    const bridge = new McpAppBridge(themeEngine);
+
+    themeRef.current = themeEngine;
+    sceneRef.current = sm;
+    bridgeRef.current = bridge;
+
+    const syncCanvasTheme = () => {
+      const eff = themeEngine.getEffectiveState();
+      setPrismDetected(eff.prismDetected);
+      const bg = getComputedStyle(document.documentElement)
+        .getPropertyValue('--rl-bg-canvas')
+        .trim();
+      sm.lighting.setThemeColors(eff.theme, bg || (eff.theme === 'light' ? '#eef3fa' : '#0b0c10'));
+      sm.markDirty();
+    };
+    const offTheme = themeEngine.onChange(syncCanvasTheme);
+    syncCanvasTheme();
+
+    sm.setOnFrame((a) => setAnim(a));
+
+    // Reproject 3D pins when camera moves
+    const onCamChange = () => {
+      if (pinsRef.current.length > 0) {
+        setProjectedPins(sm.projectPinsToScreen(pinsRef.current));
+      }
+    };
+    sm.controls.addEventListener('change', onCamChange);
+
+    bridge.setHandlers({
+      onCapabilities: (caps) => setCapabilities(caps),
+      onToolInput: (args) => {
+        if (typeof args.path === 'string' && args.path) {
+          setLoadingStage(`Preparing ${args.path.split('/').pop()}…`);
+          setLoadingPct(4);
+        }
+      },
+      onToolResult: (openOut, raw) => {
+        if (openOut) {
+          void applyOpenModelResult(openOut);
+        } else if (raw.control && sceneRef.current) {
+          const applied = sceneRef.current.applyControlPayload(
+            raw.control as Record<string, unknown>,
+            pinsRef.current
+          );
+          if (applied.display) setDisplay(applied.display);
+          if (applied.lighting) setLighting(applied.lighting);
+          if (applied.explode !== undefined) setExplode(applied.explode);
+          if (applied.parts) setParts(applied.parts);
+          if (applied.anim) setAnim(applied.anim);
+        }
+      },
+    });
+
+    void bridge.connect().then((caps) => {
+      if (!caps.connected) {
+        // Standalone browser preview / README media capture mode
+        loadDemoProbe();
+      }
+    });
+
+    // Expose safe local demo controller on window for headless README screenshot/GIF automation
+    (window as unknown as Record<string, unknown>).__RAYLENS_DEMO__ = {
+      setTheme: (patch: Record<string, unknown>) => {
+        window.postMessage({ type: 'ag-prism-workbench-sync', ...patch }, '*');
+      },
+      setControl: (payload: Record<string, unknown>) => {
+        const applied = sm.applyControlPayload(payload, pinsRef.current);
+        if (applied.display) setDisplay(applied.display);
+        if (applied.lighting) setLighting(applied.lighting);
+        if (applied.explode !== undefined) setExplode(applied.explode);
+        if (applied.parts) setParts(applied.parts);
+        if (applied.anim) setAnim(applied.anim);
+      },
+      setDrawer: (d: ActiveDrawer) => setActiveDrawer(d),
+      setPinMode: (m: PinMode | null) => setActivePinMode(m),
+      showSphereDemo: (x: number, y: number, z: number, r: number) => {
+        sm.picker.setBrushRadius(r);
+        sm.picker.showBrushAt(new Vector3(x, y, z), new Vector3(0, 0.2, 1));
+        sm.markDirty();
+      },
+      hideSphereDemo: () => {
+        sm.picker.hideBrush();
+        sm.markDirty();
+      },
+      setPinsDemo: (demoPins: PinRecord[]) => {
+        setPins(demoPins);
+        setProjectedPins(sm.projectPinsToScreen(demoPins));
+      },
+      setCameraDemo: (pos: [number, number, number], target: [number, number, number]) => {
+        sm.camera.position.set(pos[0], pos[1], pos[2]);
+        sm.controls.target.set(target[0], target[1], target[2]);
+        sm.controls.update();
+        sm.markDirty();
+      },
+      loadDemo: () => loadDemoProbe(),
+    };
+
+    return () => {
+      offTheme();
+      sm.controls.removeEventListener('change', onCamChange);
+      themeEngine.dispose();
+      sm.dispose();
+    };
+  }, []);
+
+  // Re-project pin markers whenever pins change
+  useEffect(() => {
+    if (sceneRef.current) {
+      setProjectedPins(sceneRef.current.projectPinsToScreen(pins));
+    }
+  }, [pins]);
+
+  // Lightweight app_poll_state loop (only active when connected & tab visible!)
+  useEffect(() => {
+    if (!capabilities.connected) return;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy || document.visibilityState !== 'visible') return;
+      const bridge = bridgeRef.current;
+      const sm = sceneRef.current;
+      if (!bridge || !sm) return;
+      busy = true;
+      try {
+        const poll = await bridge.pollState({
+          assetId: manifestRef.current?.assetId,
+          lastAssetRev: pollRevRef.current.assetRev,
+          lastThemeRev: pollRevRef.current.themeRev,
+          lastCmdId: pollRevRef.current.cmdId,
+          lastPinsRev: pollRevRef.current.pinsRev,
+        });
+
+        if (poll.theme && poll.themeRevision > pollRevRef.current.themeRev) {
+          pollRevRef.current.themeRev = poll.themeRevision;
+          themeRef.current?.applyPrismProfile(poll.theme);
+        }
+
+        if (poll.pins && poll.pinsRevision > pollRevRef.current.pinsRev) {
+          pollRevRef.current.pinsRev = poll.pinsRevision;
+          setPins(poll.pins);
+        }
+
+        // Live-reload on disk edits with preserveCameraView = true!
+        if (poll.assetChangeKind && poll.assetChangeKind !== 'none' && poll.manifest) {
+          pollRevRef.current.assetRev = poll.assetRevision;
+          if (poll.assetChangeKind === 'texture' && (poll.changedTextureIds?.length ?? 0) > 0) {
+            const updatedTex = await sm.hotReloadTextures(
+              poll.manifest,
+              poll.changedTextureIds!,
+              bridge,
+              textureTierRef.current
+            );
+            setTextures(updatedTex);
+            showToast('Textures hot-reloaded · camera preserved');
+          } else {
+            setManifest(poll.manifest);
+            await loadManifestIntoScene(poll.manifest, lodIndex, textureTierRef.current, true);
+            showToast('Model reloaded from disk · camera preserved');
+          }
+        }
+
+        // Execute queued commands from control_view / capture_view / resolve_pin
+        for (const cmd of poll.commands) {
+          if (cmd.id > pollRevRef.current.cmdId) pollRevRef.current.cmdId = cmd.id;
+          if (cmd.type === 'control_view') {
+            const applied = sm.applyControlPayload(cmd.payload, pinsRef.current);
+            if (applied.display) setDisplay(applied.display);
+            if (applied.lighting) setLighting(applied.lighting);
+            if (applied.explode !== undefined) setExplode(applied.explode);
+            if (applied.parts) setParts(applied.parts);
+            if (applied.anim) setAnim(applied.anim);
+            if (cmd.payload.lodIndex !== undefined && manifestRef.current) {
+              void loadManifestIntoScene(manifestRef.current, cmd.payload.lodIndex, textureTierRef.current, true);
+            }
+          } else if (cmd.type === 'capture_view') {
+            const req = cmd.payload;
+            const prevCam = sm.getCameraPosePassport();
+            if (req.camera) {
+              sm.applyCameraPose(req.camera, false);
+            } else if (req.preset) {
+              sm.setCameraPreset(req.preset, false);
+            }
+            const pngBase64 = sm.captureCanvasPngBase64({ width: req.width, height: req.height });
+            if (req.camera || req.preset) {
+              sm.applyCameraPose({ position: prevCam.position, target: prevCam.target, fov: prevCam.fieldOfView }, false);
+            }
+            await bridge.saveCapture({
+              requestId: req.requestId,
+              pinId: req.pinId,
+              kind: req.kind,
+              pngBase64,
+            });
+          } else if (cmd.type === 'pin_status_changed') {
+            setPins((prev) =>
+              prev.map((p) =>
+                p.id === cmd.payload.pinId
+                  ? {
+                      ...p,
+                      status: cmd.payload.status,
+                      resolutionNote: cmd.payload.resolutionNote ?? p.resolutionNote,
+                      compareImagePath: cmd.payload.compareImagePath ?? p.compareImagePath,
+                    }
+                  : p
+              )
+            );
+          }
+        }
+      } catch {
+        // transient poll error ignored
+      } finally {
+        busy = false;
+      }
+    }, 650);
+    return () => clearInterval(timer);
+  }, [capabilities.connected, lodIndex]);
+
+  // Keyboard shortcuts: [1][2][3][4], Esc, Space, W, C, R
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if (e.key === 'Escape') {
+          setPendingPin(null);
+        }
+        return;
+      }
+
+      if (e.key === '1') setActivePinMode((m) => (m === 'point' ? null : 'point'));
+      else if (e.key === '2') setActivePinMode((m) => (m === 'sphere' ? null : 'sphere'));
+      else if (e.key === '3') setActivePinMode((m) => (m === 'part' ? null : 'part'));
+      else if (e.key === '4') setActivePinMode((m) => (m === 'area' ? null : 'area'));
+      else if (e.key === 'Escape') {
+        setActivePinMode(null);
+        setPendingPin(null);
+        sceneRef.current?.picker.hideBrush();
+        sceneRef.current?.markDirty();
+      } else if (e.key === ' ') {
+        if (anim.clips.length > 0 && sceneRef.current) {
+          e.preventDefault();
+          sceneRef.current.animRig.setPlaying(!anim.playing);
+          setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current.markDirty();
+        }
+      } else if (e.key.toLowerCase() === 'w') {
+        updateDisplay({ wireframe: !display.wireframe, wireframeOnly: false });
+      } else if (e.key.toLowerCase() === 'c') {
+        updateDisplay({ renderMode: display.renderMode === 'clay' ? 'lit' : 'clay', channel: null });
+      } else if (e.key.toLowerCase() === 'r') {
+        sceneRef.current?.setCameraPreset('reset', true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anim.clips.length, anim.playing, display.wireframe, display.renderMode]);
+
+  // Toggle orbit controls in Area Box mode & hide brush when leaving Sphere mode
+  useEffect(() => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    sm.controls.enabled = activePinMode !== 'area';
+    if (activePinMode !== 'sphere') {
+      sm.picker.hideBrush();
+      sm.markDirty();
+    }
+  }, [activePinMode]);
+
+  const updateDisplay = (patch: Partial<DisplayState>) => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    sm.shaders.update(patch, sm.getBundle()?.root ?? null);
+    setDisplay(sm.shaders.getState());
+    sm.markDirty();
+  };
+
+  const updateLighting = (patch: Partial<LightingSettings>) => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    sm.lighting.update(patch);
+    setLighting(sm.lighting.getSettings());
+    sm.markDirty();
+  };
+
+  const updateHelpers = (patch: { showGrid?: boolean; showBounds?: boolean; showScaleRef?: boolean }) => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    sm.setHelpers(patch);
+    setHelpers(sm.getHelpersState());
+  };
+
+  // Pointer handlers on WebGL stage for [1] Point, [2] 3D Sphere Brush, [3] Part Select, [4] Area Box
+  const handleStagePointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+
+    if (activePinMode === 'area' && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      areaDragRef.current = { active: true, sx, sy };
+      setMarquee({ x: sx, y: sy, w: 0, h: 0 });
+    }
+  };
+
+  const handleStagePointerMove = (e: PointerEvent) => {
+    const sm = sceneRef.current;
+    if (!sm || !stageRef.current) return;
+
+    if (activePinMode === 'area' && areaDragRef.current?.active) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      setMarquee({
+        x: Math.min(areaDragRef.current.sx, cx),
+        y: Math.min(areaDragRef.current.sy, cy),
+        w: Math.abs(cx - areaDragRef.current.sx),
+        h: Math.abs(cy - areaDragRef.current.sy),
+      });
+      return;
+    }
+
+    if (activePinMode === 'sphere') {
+      const hit = sm.pickAtClientCoords(e.clientX, e.clientY);
+      if (hit) {
+        sm.picker.showBrushAt(hit.worldPoint, hit.worldNormal);
+      } else {
+        sm.picker.hideBrush();
+      }
+      sm.markDirty();
+    }
+  };
+
+  const handleStagePointerUp = (e: PointerEvent) => {
+    const sm = sceneRef.current;
+    const stage = stageRef.current;
+    if (!sm || !stage || !activePinMode) return;
+
+    if (activePinMode === 'area' && areaDragRef.current?.active) {
+      areaDragRef.current = null;
+      const rect = stage.getBoundingClientRect();
+      const m = marquee;
+      setMarquee(null);
+      if (!m || m.w < 10 || m.h < 10) return;
+
+      const normRect = {
+        x: m.x / rect.width,
+        y: m.y / rect.height,
+        width: m.w / rect.width,
+        height: m.h / rect.height,
+      };
+      const areaParts = sm.picker.collectMeshesInScreenRect(normRect, sm.camera);
+      const beforePngBase64 = sm.captureCanvasPngBase64();
+      setPendingPin({
+        mode: 'area',
+        areaRect: { x: m.x, y: m.y, width: m.w, height: m.h },
+        areaNormRect: normRect,
+        areaParts,
+        screenPoint: { x: m.x + m.w / 2, y: m.y + m.h / 2 },
+        normalizedScreenPoint: { x: normRect.x + normRect.width / 2, y: normRect.y + normRect.height / 2 },
+        beforePngBase64,
+      });
+      setDraftNote('');
+      setDraftTags(['geometry']);
+      return;
+    }
+
+    // Ignore orbit drags (> 6px movement)
+    const down = pointerDownPosRef.current;
+    pointerDownPosRef.current = null;
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+
+    const hit = sm.pickAtClientCoords(e.clientX, e.clientY);
+    if (!hit) return;
+
+    const rect = stage.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    if (activePinMode === 'part') {
+      sm.explode.highlightPart(hit.mesh.uuid);
+      setSelectedPartUuid(hit.mesh.uuid);
+      sm.markDirty();
+    }
+
+    const beforePngBase64 = sm.captureCanvasPngBase64({ hideHelpers: activePinMode !== 'sphere' });
+    setPendingPin({
+      mode: activePinMode,
+      hit,
+      screenPoint: { x: sx, y: sy },
+      normalizedScreenPoint: { x: sx / rect.width, y: sy / rect.height },
+      beforePngBase64,
+    });
+    setDraftNote('');
+    setDraftTags(activePinMode === 'sphere' ? ['texture', 'uv'] : activePinMode === 'part' ? ['geometry'] : ['texture']);
+  };
+
+  const handleStageWheel = (e: WheelEvent) => {
+    const sm = sceneRef.current;
+    if (!sm || activePinMode !== 'sphere') return;
+    // In 3D Sphere Brush mode [2], Shift+Wheel (or bare Wheel while brush visible) scales sphere radius!
+    if (e.shiftKey || sm.picker.brushGroup.visible) {
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = e.deltaY < 0 ? 1.15 : 0.87;
+      sm.picker.setBrushRadius(sm.picker.getBrushRadius() * factor);
+      sm.markDirty();
+      showToast(`3D Brush Radius: ${sm.picker.getBrushRadius().toFixed(3)} m`, 1200);
+    }
+  };
+
+  const handleCommitPin = async () => {
+    const sm = sceneRef.current;
+    const bridge = bridgeRef.current;
+    if (!sm || !pendingPin) return;
+
+    const cam = sm.getCameraPosePassport();
+    const hit = pendingPin.hit;
+    const part = pendingPin.part;
+    const modelPath = manifest?.relPath || 'DemoProbe';
+    const modelName = manifest?.name || 'DemoProbe';
+
+    const brush =
+      pendingPin.mode === 'sphere' && hit ? sm.picker.computeSphereBrushPassport(hit) : undefined;
+
+    const pinPayload: Record<string, unknown> = {
+      mode: pendingPin.mode,
+      status: 'open',
+      note: draftNote.trim() || `${pendingPin.mode} review note`,
+      tags: draftTags,
+      modelPath,
+      modelName,
+      objectName: hit?.objectName || part?.name || (pendingPin.areaParts?.[0] ?? modelName),
+      hierarchyPath: hit?.hierarchyPath || part?.hierarchyPath || modelName,
+      logicalRootPath: modelName,
+      partNames: pendingPin.areaParts ?? (part ? [part.name] : hit ? [hit.objectName] : []),
+      hitType: pendingPin.mode === 'area' ? 'area' : pendingPin.mode === 'part' ? 'part' : 'mesh',
+      hasWorldHit: Boolean(hit),
+      worldHitPoint: hit ? { x: hit.worldPoint.x, y: hit.worldPoint.y, z: hit.worldPoint.z } : { x: 0, y: 0, z: 0 },
+      worldHitNormal: hit ? { x: hit.worldNormal.x, y: hit.worldNormal.y, z: hit.worldNormal.z } : { x: 0, y: 1, z: 0 },
+      hitDistance: hit?.distance ?? 0,
+      screenPoint: pendingPin.screenPoint,
+      normalizedScreenPoint: pendingPin.normalizedScreenPoint,
+      hasBounds: false,
+      boundsCenter: { x: 0, y: 0, z: 0 },
+      boundsSize: { x: 0, y: 0, z: 0 },
+      uvHit: hit?.uvHit ?? createEmptyUvHit(),
+      ...(brush ? { brush } : {}),
+      ...(pendingPin.areaRect && pendingPin.areaNormRect
+        ? {
+            area: {
+              hasArea: true,
+              screenRect: pendingPin.areaRect,
+              normalizedRect: pendingPin.areaNormRect,
+              partNames: pendingPin.areaParts ?? [],
+            },
+          }
+        : {}),
+      camera: cam,
+      renderState: {
+        renderMode: display.renderMode,
+        channel: display.channel,
+        lightPreset: lighting.preset,
+        explode,
+        clipName: anim.clips[anim.activeClipIndex]?.name,
+        clipTime: anim.time,
+      },
+    };
+
+    if (capabilities.connected && bridge) {
+      try {
+        const saved = await bridge.savePin(pinPayload, pendingPin.beforePngBase64);
+        pollRevRef.current.pinsRev = saved.pinsRevision;
+        setPins((prev) => [...prev, saved.pin]);
+        showToast(`Saved ${saved.pin.id} to .raylens/`);
+      } catch (err) {
+        showToast(`Pin save failed: ${err instanceof Error ? err.message : String(err)}`, 4000);
+      }
+    } else {
+      // Standalone local demo mode
+      const num = pins.length + 1;
+      const localPin: PinRecord = {
+        ...(pinPayload as unknown as PinRecord),
+        schemaVersion: 1,
+        id: `pin_${String(num).padStart(3, '0')}`,
+        number: num,
+        source: 'raylens_viewer',
+        createdAtUtc: new Date().toISOString(),
+        updatedAtUtc: new Date().toISOString(),
+        sessionId: 'session_001',
+        sessionLabel: 'Demo',
+        resolutionNote: '',
+        beforeImagePath: '',
+        zoomCropImagePath: '',
+        afterImagePath: '',
+        compareImagePath: '',
+      };
+      setPins((prev) => [...prev, localPin]);
+      showToast(`Created ${localPin.id}`);
+    }
+
+    setPendingPin(null);
+    setActivePinMode(null);
+    setActiveDrawer('pins');
+  };
+
+  const handleFocusPin = (pin: PinRecord) => {
+    const sm = sceneRef.current;
+    if (!sm) return;
+    if (pin.camera?.valid) {
+      sm.applyCameraPose(
+        { position: pin.camera.position, target: pin.camera.target, fov: pin.camera.fieldOfView },
+        true
+      );
+    }
+  };
+
+  const handleVerifyPin = async (pin: PinRecord) => {
+    const sm = sceneRef.current;
+    const bridge = bridgeRef.current;
+    if (!sm || !bridge || !capabilities.connected) {
+      showToast('BEFORE | AFTER capture requires connected MCP server');
+      return;
+    }
+    if (pin.camera?.valid) {
+      sm.applyCameraPose(
+        { position: pin.camera.position, target: pin.camera.target, fov: pin.camera.fieldOfView },
+        false
+      );
+    }
+    const afterPngBase64 = sm.captureCanvasPngBase64();
+    const res = await bridge.saveCapture({ pinId: pin.id, kind: 'after', pngBase64: afterPngBase64 });
+    if (res.pin) {
+      setPins((prev) => prev.map((p) => (p.id === res.pin!.id ? res.pin! : p)));
+      showToast(`Stitched BEFORE | AFTER for ${pin.id}`);
+    }
+  };
+
+  const openPinCount = pins.filter((p) => p.status === 'open' || p.status === 'in_progress').length;
+
+  return (
+    <div class="rl-root">
+      <div class="rl-stage">
+        {/* Main 3D WebGL Canvas Stage */}
+        <div
+          ref={stageRef}
+          class={`rl-canvas-wrap ${activePinMode ? 'pin-mode-active' : ''}`}
+          onPointerDown={(e) => handleStagePointerDown(e as unknown as PointerEvent)}
+          onPointerMove={(e) => handleStagePointerMove(e as unknown as PointerEvent)}
+          onPointerUp={(e) => handleStagePointerUp(e as unknown as PointerEvent)}
+          onWheelCapture={(e) => handleStageWheel(e as unknown as WheelEvent)}
+        >
+          {/* Projected 3D Pin Markers */}
+          <div class="rl-pin-layer">
+            {projectedPins
+              .filter((m) => m.visible)
+              .map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  class={`rl-pin-dot status-${m.status}`}
+                  style={`left:${m.x}px;top:${m.y}px;`}
+                  title={`Focus ${m.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const found = pins.find((p) => p.id === m.id);
+                    if (found) {
+                      handleFocusPin(found);
+                      setActiveDrawer('pins');
+                    }
+                  }}
+                >
+                  {m.number}
+                </button>
+              ))}
+          </div>
+
+          {marquee && (
+            <div
+              class="rl-area-marquee"
+              style={`left:${marquee.x}px;top:${marquee.y}px;width:${marquee.w}px;height:${marquee.h}px;`}
+            />
+          )}
+        </div>
+
+        {/* Optional 2D Concept Reference Split Pane */}
+        {refSplitUrl && (
+          <div class="rl-ref-split">
+            <div class="rl-drawer-header">
+              <span>2D Reference</span>
+              <button type="button" class="rl-btn icon-only" onClick={() => setRefSplitUrl(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:10px;overflow:hidden;">
+              <img
+                src={refSplitUrl}
+                alt="2D Reference"
+                style="max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--rl-r-sm);"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Top Glass Bar */}
+      <TopBar
+        manifest={manifest}
+        activePinMode={activePinMode}
+        activeDrawer={activeDrawer}
+        openPinCount={openPinCount}
+        lodIndex={lodIndex}
+        textureTier={textureTier}
+        onOpenFilePicker={() => {
+          setShowFilePicker(true);
+          if (capabilities.connected && bridgeRef.current) {
+            void bridgeRef.current
+              .listWorkspaceFiles()
+              .then((res) => {
+                setRecentModels(res.models);
+                setWorkspaceRoot(res.workspaceRoot);
+              })
+              .catch(() => {});
+          }
+        }}
+        onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}
+        onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
+        onSelectLod={(idx) => {
+          if (manifest) void loadManifestIntoScene(manifest, idx, textureTier, true);
+        }}
+        onChangeTextureTier={(t) => {
+          if (manifest) void loadManifestIntoScene(manifest, lodIndex, t, true);
+        }}
+      />
+
+      {/* Drawers */}
+      {activeDrawer === 'display' && (
+        <DisplayDrawer
+          display={display}
+          lighting={lighting}
+          helpers={helpers}
+          prismDetected={prismDetected}
+          onUpdateDisplay={updateDisplay}
+          onUpdateLighting={updateLighting}
+          onUpdateHelpers={updateHelpers}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {activeDrawer === 'textures' && bridgeRef.current && (
+        <TextureInspector
+          manifest={manifest}
+          bundle={sceneRef.current?.getBundle() ?? null}
+          textures={textures}
+          pins={pins}
+          bridge={bridgeRef.current}
+          refSplitUrl={refSplitUrl}
+          onToggleRefSplit={setRefSplitUrl}
+          onFocusPin={handleFocusPin}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {activeDrawer === 'parts' && (
+        <OutlinerPanel
+          parts={parts}
+          explode={explode}
+          selectedPartUuid={selectedPartUuid}
+          onExplodeChange={(v) => {
+            setExplode(v);
+            sceneRef.current?.explode.setExplode(v);
+            sceneRef.current?.markDirty();
+          }}
+          onToggleVisible={(uuid) => {
+            if (!sceneRef.current) return;
+            setParts(sceneRef.current.explode.toggleVisibility(uuid));
+            sceneRef.current.markDirty();
+          }}
+          onSoloPart={(uuid) => {
+            if (!sceneRef.current) return;
+            setParts(sceneRef.current.explode.setSolo(uuid));
+            sceneRef.current.markDirty();
+          }}
+          onShowAll={() => {
+            if (!sceneRef.current) return;
+            setParts(sceneRef.current.explode.showAll());
+            sceneRef.current.markDirty();
+          }}
+          onHoverPart={(uuid) => {
+            setSelectedPartUuid(uuid);
+            sceneRef.current?.explode.highlightPart(uuid);
+            sceneRef.current?.markDirty();
+          }}
+          onPinPart={(part) => {
+            const sm = sceneRef.current;
+            if (!sm) return;
+            sm.explode.highlightPart(part.uuid);
+            const beforePngBase64 = sm.captureCanvasPngBase64();
+            setPendingPin({
+              mode: 'part',
+              part,
+              screenPoint: { x: 0, y: 0 },
+              normalizedScreenPoint: { x: 0.5, y: 0.5 },
+              beforePngBase64,
+            });
+            setDraftNote('');
+            setDraftTags(['geometry']);
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {activeDrawer === 'pins' && bridgeRef.current && (
+        <PinDrawer
+          manifest={manifest}
+          pins={pins}
+          capabilities={capabilities}
+          bridge={bridgeRef.current}
+          onFocusPin={handleFocusPin}
+          onUpdateStatus={async (pinId, status) => {
+            if (capabilities.connected && bridgeRef.current) {
+              const res = await bridgeRef.current.updatePin(pinId, { status });
+              pollRevRef.current.pinsRev = res.pinsRevision;
+            }
+            setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, status } : p)));
+          }}
+          onDeletePin={async (pinId) => {
+            if (capabilities.connected && bridgeRef.current) {
+              const res = await bridgeRef.current.updatePin(pinId, { delete: true });
+              pollRevRef.current.pinsRev = res.pinsRevision;
+            }
+            setPins((prev) => prev.filter((p) => p.id !== pinId));
+          }}
+          onVerifyPin={handleVerifyPin}
+          onAttachContext={async () => {
+            const ok = await bridgeRef.current?.attachPinsContext(
+              pins,
+              manifest?.relPath || 'DemoProbe'
+            );
+            showToast(ok ? 'Attached open pins to next chat message' : 'Host does not support context attach');
+          }}
+          onSendToAgent={async () => {
+            const ok = await bridgeRef.current?.sendPinsToAgent(
+              pins,
+              manifest?.relPath || 'DemoProbe'
+            );
+            showToast(ok ? 'Sent open pins to AI agent' : 'Host does not support sendMessage');
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {/* Auto-appearing Animation & Skeleton Player */}
+      <AnimBar
+        anim={anim}
+        onSelectClip={(idx) => {
+          sceneRef.current?.animRig.selectClip(idx, true);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current?.markDirty();
+        }}
+        onTogglePlay={() => {
+          sceneRef.current?.animRig.setPlaying(!anim.playing);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current?.markDirty();
+        }}
+        onSeek={(t) => {
+          sceneRef.current?.animRig.seek(t);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current?.markDirty();
+        }}
+        onSetSpeed={(s) => {
+          sceneRef.current?.animRig.setSpeed(s);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+        }}
+        onToggleLoop={() => {
+          const next = anim.loopMode === 'repeat' ? 'pingpong' : 'repeat';
+          sceneRef.current?.animRig.setLoopMode(next);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+        }}
+        onBindPose={() => {
+          sceneRef.current?.animRig.resetToBindPose();
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current?.markDirty();
+        }}
+        onToggleSkeleton={() => {
+          sceneRef.current?.animRig.setSkeletonVisible(!anim.skeletonVisible);
+          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+          sceneRef.current?.markDirty();
+        }}
+      />
+
+      {/* Bottom Stats + Orientation Gizmo + Toast */}
+      <HudOverlay
+        stats={stats}
+        hasAnimBar={anim.hasRigOrAnim}
+        toast={toast}
+        onCameraPreset={(p: CameraPresetName) => sceneRef.current?.setCameraPreset(p, true)}
+      />
+
+      {/* Pin Composer Popover */}
+      {pendingPin && (
+        <div class="rl-pin-composer rl-glass-strong" role="dialog" aria-label="New Review Pin">
+          <div class="rl-row">
+            <span style="font-weight:700;">
+              New {pendingPin.mode.toUpperCase()} Pin ·{' '}
+              {pendingPin.hit?.objectName || pendingPin.part?.name || 'Area'}
+            </span>
+            <button type="button" class="rl-btn icon-only" onClick={() => setPendingPin(null)}>
+              <X size={14} />
+            </button>
+          </div>
+
+          {pendingPin.hit?.uvHit.hasBaseColorPixel && (
+            <div class="rl-mono" style="font-size:10px;color:var(--rl-text-3);">
+              PIL ({pendingPin.hit.uvHit.baseColorPixelTopLeft.x},{' '}
+              {pendingPin.hit.uvHit.baseColorPixelTopLeft.y}) /{' '}
+              {pendingPin.hit.uvHit.baseColorSize.x}×{pendingPin.hit.uvHit.baseColorSize.y} · ~
+              {Math.round(pendingPin.hit.uvHit.texelsPerMeter)} px/m
+              {pendingPin.mode === 'sphere'
+                ? ` · r=${sceneRef.current?.picker.getBrushRadius().toFixed(3)}m`
+                : ''}
+            </div>
+          )}
+
+          <textarea
+            class="rl-textarea"
+            rows={2}
+            placeholder="Describe what to fix (Enter to save)…"
+            value={draftNote}
+            autoFocus
+            onInput={(e) => setDraftNote((e.target as HTMLTextAreaElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleCommitPin();
+              }
+            }}
+          />
+
+          <div class="rl-chip-grid">
+            {ALL_TAGS.map((tag) => {
+              const active = draftTags.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  class={`rl-chip ${active ? 'active' : ''}`}
+                  onClick={() =>
+                    setDraftTags((prev) =>
+                      active ? prev.filter((t) => t !== tag) : [...prev, tag]
+                    )
+                  }
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+
+          <div class="rl-row" style="justify-content:flex-end;">
+            <button type="button" class="rl-btn" onClick={() => setPendingPin(null)}>
+              Cancel
+            </button>
+            <button type="button" class="rl-btn primary" onClick={() => void handleCommitPin()}>
+              Save Pin
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Loading Progress Pill */}
+      {loadingStage && (
+        <div class="rl-loader-bar rl-glass-strong">
+          <div style="font-size:11.5px;font-weight:600;">{loadingStage}</div>
+          <div class="rl-progress-track">
+            <div class="rl-progress-fill" style={`width:${Math.max(4, Math.min(100, loadingPct))}%`} />
+          </div>
+        </div>
+      )}
+
+      {/* Workspace 3D File Picker Modal */}
+      {showFilePicker && (
+        <FilePickerModal
+          models={recentModels}
+          workspaceRoot={workspaceRoot}
+          canClose={Boolean(stats)}
+          onSelectModel={async (absPath) => {
+            setShowFilePicker(false);
+            if (capabilities.connected && bridgeRef.current) {
+              try {
+                const res = await bridgeRef.current.openModelFromUi(absPath);
+                await applyOpenModelResult(res);
+              } catch (err) {
+                showToast(`Failed to open: ${err instanceof Error ? err.message : String(err)}`, 4000);
+              }
+            } else {
+              showToast('Connect RayLens as an MCP App to load local disk files');
+            }
+          }}
+          onOpenDemo={loadDemoProbe}
+          onRefreshSearch={(q) => {
+            if (capabilities.connected && bridgeRef.current) {
+              void bridgeRef.current
+                .listWorkspaceFiles(q)
+                .then((res) => setRecentModels(res.models))
+                .catch(() => {});
+            }
+          }}
+          onClose={() => setShowFilePicker(false)}
+        />
+      )}
+    </div>
+  );
+}
