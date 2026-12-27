@@ -155,23 +155,27 @@ export class SceneManager {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.className = 'rl-webgl';
     container.appendChild(this.renderer.domElement);
 
+    this.shaders.setMaxAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
+
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.08;
-    this.controls.rotateSpeed = 0.78;
-    this.controls.zoomSpeed = 1.05;
-    this.controls.panSpeed = 0.85;
+    this.controls.dampingFactor = 0.14;
+    this.controls.rotateSpeed = 0.85;
+    this.controls.zoomSpeed = 1.1;
+    this.controls.panSpeed = 0.9;
     this.controls.addEventListener('change', () => this.markDirty());
 
     this.lighting = new LightingRig(this.scene, this.renderer);
@@ -205,6 +209,12 @@ export class SceneManager {
     }
   }
 
+  /** Marks both shadow map and viewport dirty (call when lights, explode, animation, or mesh visibility changes) */
+  public markShadowDirty(): void {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.markDirty();
+  }
+
   private tick(now: number): void {
     this.rafId = 0;
     const dt = Math.min(0.05, Math.max(0, (now - this.lastTickMs) / 1000));
@@ -233,9 +243,10 @@ export class SceneManager {
 
     if (this.animRig.isAnimating()) {
       this.animRig.update(dt);
+      this.renderer.shadowMap.needsUpdate = true;
       keepRunning = true;
       this.dirty = true;
-      if (now - this.lastAnimEmitMs > 66) {
+      if (now - this.lastAnimEmitMs > 120) {
         this.lastAnimEmitMs = now;
         this.onFrameCallback?.(this.animRig.getState());
       }
@@ -290,6 +301,7 @@ export class SceneManager {
     this.rebuildGrid(maxDim);
     this.rebuildBoundsHelper(bundle.bounds);
     this.positionScaleSilhouette(bundle.bounds);
+    this.renderer.shadowMap.needsUpdate = true;
 
     // Clip planes scaled cleanly to model size (handles both 0.25m camera prop and 25m yacht!)
     this.camera.near = Math.max(0.002, maxDim * 0.002);
@@ -694,7 +706,7 @@ export class SceneManager {
     }
 
     if (payload.clipName !== undefined) {
-      this.animRig.selectClip(payload.clipName, payload.playing ?? true);
+      this.animRig.selectClip(payload.clipName, payload.playing ?? false);
       out.anim = this.animRig.getState();
     }
     if (payload.playing !== undefined) {
@@ -736,7 +748,7 @@ export class SceneManager {
       this.setCameraPreset(payload.cameraPreset, true);
     }
 
-    this.markDirty();
+    this.markShadowDirty();
     return out;
   }
 

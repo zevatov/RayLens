@@ -834,17 +834,36 @@ export class ModelLoader {
       roughness: 0.08,
     });
 
-    const coreHull = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.95, 32), hullMat);
+    const scaleUv = (geom: THREE.BufferGeometry, su: number, sv: number) => {
+      const uv = geom.getAttribute('uv');
+      if (!uv) return geom;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+      }
+      uv.needsUpdate = true;
+      return geom;
+    };
+
+    const coreHull = new THREE.Mesh(
+      scaleUv(new THREE.CylinderGeometry(0.42, 0.48, 0.95, 32), 2.5, 1.0),
+      hullMat
+    );
     coreHull.name = 'Hull_Core';
     coreHull.position.y = 0.72;
     group.add(coreHull);
 
-    const topCap = new THREE.Mesh(new THREE.SphereGeometry(0.42, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), trimMat);
+    const topCap = new THREE.Mesh(
+      scaleUv(new THREE.SphereGeometry(0.42, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), 2.0, 0.8),
+      trimMat
+    );
     topCap.name = 'Dome_Cap';
     topCap.position.y = 1.19;
     group.add(topCap);
 
-    const opticRing = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.045, 16, 36), trimMat);
+    const opticRing = new THREE.Mesh(
+      scaleUv(new THREE.TorusGeometry(0.24, 0.045, 16, 36), 3.0, 0.6),
+      trimMat
+    );
     opticRing.name = 'Optic_Bezel';
     opticRing.position.set(0, 0.78, 0.44);
     group.add(opticRing);
@@ -857,7 +876,7 @@ export class ModelLoader {
 
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.14), trimMat);
+      const leg = new THREE.Mesh(scaleUv(new THREE.BoxGeometry(0.08, 0.44, 0.14), 0.25, 0.6), trimMat);
       leg.name = `Landing_Strut_${i + 1}`;
       leg.position.set(Math.sin(a) * 0.46, 0.22, Math.cos(a) * 0.46);
       leg.rotation.y = a;
@@ -868,10 +887,10 @@ export class ModelLoader {
     const mast = new THREE.Group();
     mast.name = 'Scanner_Turret';
     mast.position.set(0, 1.62, 0);
-    const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.24, 16), trimMat);
+    const mastPole = new THREE.Mesh(scaleUv(new THREE.CylinderGeometry(0.03, 0.04, 0.24, 16), 0.4, 0.4), trimMat);
     mastPole.name = 'Turret_Mast';
     mast.add(mastPole);
-    const dish = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.12, 24, 1, true), trimMat);
+    const dish = new THREE.Mesh(scaleUv(new THREE.ConeGeometry(0.22, 0.12, 24, 1, true), 1.5, 0.5), trimMat);
     dish.name = 'Radar_Dish';
     dish.position.set(0, 0.14, 0.06);
     dish.rotation.x = -Math.PI / 2.6;

@@ -520,7 +520,7 @@ export function App() {
     if (!sm) return;
     sm.lighting.update(patch);
     setLighting(sm.lighting.getSettings());
-    sm.markDirty();
+    sm.markShadowDirty();
   };
 
   const updateHelpers = (patch: { showGrid?: boolean; showBounds?: boolean; showScaleRef?: boolean }) => {
@@ -910,22 +910,22 @@ export function App() {
           onExplodeChange={(v) => {
             setExplode(v);
             sceneRef.current?.explode.setExplode(v);
-            sceneRef.current?.markDirty();
+            sceneRef.current?.markShadowDirty();
           }}
           onToggleVisible={(uuid) => {
             if (!sceneRef.current) return;
             setParts(sceneRef.current.explode.toggleVisibility(uuid));
-            sceneRef.current.markDirty();
+            sceneRef.current.markShadowDirty();
           }}
           onSoloPart={(uuid) => {
             if (!sceneRef.current) return;
             setParts(sceneRef.current.explode.setSolo(uuid));
-            sceneRef.current.markDirty();
+            sceneRef.current.markShadowDirty();
           }}
           onShowAll={() => {
             if (!sceneRef.current) return;
             setParts(sceneRef.current.explode.showAll());
-            sceneRef.current.markDirty();
+            sceneRef.current.markShadowDirty();
           }}
           onHoverPart={(uuid) => {
             setSelectedPartUuid(uuid);
@@ -995,19 +995,19 @@ export function App() {
       <AnimBar
         anim={anim}
         onSelectClip={(idx) => {
-          sceneRef.current?.animRig.selectClip(idx, true);
+          sceneRef.current?.animRig.selectClip(idx, anim.playing);
           if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markDirty();
+          sceneRef.current?.markShadowDirty();
         }}
         onTogglePlay={() => {
           sceneRef.current?.animRig.setPlaying(!anim.playing);
           if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markDirty();
+          sceneRef.current?.markShadowDirty();
         }}
         onSeek={(t) => {
           sceneRef.current?.animRig.seek(t);
           if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markDirty();
+          sceneRef.current?.markShadowDirty();
         }}
         onSetSpeed={(s) => {
           sceneRef.current?.animRig.setSpeed(s);
@@ -1021,7 +1021,7 @@ export function App() {
         onBindPose={() => {
           sceneRef.current?.animRig.resetToBindPose();
           if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markDirty();
+          sceneRef.current?.markShadowDirty();
         }}
         onToggleSkeleton={() => {
           sceneRef.current?.animRig.setSkeletonVisible(!anim.skeletonVisible);

@@ -92,7 +92,7 @@ export class AnimationRig {
 
     if (clips.length > 0) {
       this.mixer = new THREE.AnimationMixer(root);
-      this.selectClip(0, true);
+      this.selectClip(0, false);
     }
 
     return this.getState();
@@ -194,7 +194,7 @@ export class AnimationRig {
     }
   }
 
-  public selectClip(indexOrName: number | string, autoPlay = true): void {
+  public selectClip(indexOrName: number | string, autoPlay = false): void {
     if (!this.mixer || this.clips.length === 0) return;
     let idx = typeof indexOrName === 'number' ? indexOrName : this.clips.findIndex((c) => c.name === indexOrName);
     if (idx < 0 || idx >= this.clips.length) idx = 0;

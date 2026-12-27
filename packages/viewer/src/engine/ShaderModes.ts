@@ -41,30 +41,82 @@ function createProceduralMatcapTexture(): THREE.CanvasTexture {
 }
 
 function createUvCheckerTexture(): THREE.CanvasTexture {
-  const size = 512;
+  const size = 1024;
   const cv = document.createElement('canvas');
   cv.width = size;
   cv.height = size;
   const ctx = cv.getContext('2d')!;
-  const cells = 8;
-  const step = size / cells;
 
-  for (let y = 0; y < cells; y++) {
-    for (let x = 0; x < cells; x++) {
-      const dark = (x + y) % 2 === 0;
-      const uFrac = x / (cells - 1);
-      const vFrac = 1 - y / (cells - 1);
-      const r = Math.round((dark ? 45 : 175) + uFrac * 65);
-      const g = Math.round((dark ? 55 : 180) + vFrac * 55);
-      const b = Math.round(dark ? 82 : 210);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(x * step, y * step, step, step);
-      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-      ctx.strokeRect(x * step + 0.5, y * step + 0.5, step - 1, step - 1);
+  const macro = 8; // 8x8 labeled tiles (A1..H8)
+  const sub = 2;   // 2x2 sub-checker inside each tile = 16x16 crisp squares
+  const tilePx = size / macro;
+  const subPx = tilePx / sub;
 
-      ctx.fillStyle = dark ? 'rgba(255,255,255,0.85)' : 'rgba(15,20,30,0.85)';
-      ctx.font = 'bold 14px monospace';
-      ctx.fillText(`${String.fromCharCode(65 + x)}${cells - y}`, x * step + 8, y * step + 22);
+  // Clean studio UV quadrant palette (top-left teal, top-right indigo, bottom-left amber, bottom-right rose)
+  const quadrantTint = (tx: number, ty: number): [number, number, number] => {
+    const right = tx >= macro / 2;
+    const bottom = ty >= macro / 2;
+    if (!right && !bottom) return [72, 138, 152];
+    if (right && !bottom) return [104, 98, 178];
+    if (!right && bottom) return [156, 122, 74];
+    return [154, 88, 118];
+  };
+
+  for (let ty = 0; ty < macro; ty++) {
+    for (let tx = 0; tx < macro; tx++) {
+      const [tr, tg, tb] = quadrantTint(tx, ty);
+      const x0 = tx * tilePx;
+      const y0 = ty * tilePx;
+
+      // 2x2 sub-squares with globally alternating parity (true 16x16 checkerboard, zero seam clumping)
+      for (let sy = 0; sy < sub; sy++) {
+        for (let sx = 0; sx < sub; sx++) {
+          const gx = tx * sub + sx;
+          const gy = ty * sub + sy;
+          const isDark = (gx + gy) % 2 === 0;
+          if (isDark) {
+            ctx.fillStyle = `rgb(${Math.round(tr * 0.48 + 24)},${Math.round(tg * 0.48 + 26)},${Math.round(tb * 0.48 + 32)})`;
+          } else {
+            ctx.fillStyle = `rgb(${Math.round(tr * 0.28 + 168)},${Math.round(tg * 0.28 + 170)},${Math.round(tb * 0.28 + 176)})`;
+          }
+          ctx.fillRect(x0 + sx * subPx, y0 + sy * subPx, subPx, subPx);
+        }
+      }
+
+      // Subtle macro tile frame
+      ctx.strokeStyle = 'rgba(10, 12, 18, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x0 + 1, y0 + 1, tilePx - 2, tilePx - 2);
+
+      // Inscribed distortion-check circle (turns oval immediately if UVs stretch)
+      const cx = x0 + tilePx * 0.5;
+      const cy = y0 + tilePx * 0.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tilePx * 0.38, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Clean circular badge with coordinate (A1..H8)
+      const label = `${String.fromCharCode(65 + tx)}${macro - ty}`;
+      ctx.fillStyle = 'rgba(14, 16, 24, 0.82)';
+      ctx.beginPath();
+      ctx.roundRect(cx - 24, cy - 15, 48, 30, 7);
+      ctx.fill();
+      ctx.fillStyle = '#f8faff';
+      ctx.font = '700 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, cy + 1);
+
+      // Small upward +V chevron at top center of tile
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(cx, y0 + 7);
+      ctx.lineTo(cx - 6, y0 + 16);
+      ctx.lineTo(cx + 6, y0 + 16);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
@@ -72,6 +124,10 @@ function createUvCheckerTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
 }
@@ -272,8 +328,9 @@ export class ShaderModes {
     });
     this.uvCheckerMat = new THREE.MeshStandardMaterial({
       map: this.uvCheckerTex,
-      roughness: 0.55,
-      metalness: 0.05,
+      roughness: 0.78,
+      metalness: 0.0,
+      envMapIntensity: 0.3,
     });
     this.backfaceMat = createBackfaceMaterial();
     this.xrayMat = createXrayMaterial();
@@ -291,6 +348,11 @@ export class ShaderModes {
 
   public getState(): DisplayState {
     return { ...this.state };
+  }
+
+  public setMaxAnisotropy(maxAnisotropy: number): void {
+    this.uvCheckerTex.anisotropy = Math.max(1, Math.min(16, maxAnisotropy));
+    this.uvCheckerTex.needsUpdate = true;
   }
 
   public bindModel(root: THREE.Object3D): void {

@@ -22,21 +22,19 @@ body {
   background: var(--rl-bg-canvas);
 }
 
-/* ── Glass Surface Primitives ─────────────────────────────────────────── */
+/* ── Smoked Surface Primitives (Zero backdrop-filter readback over live WebGL) ── */
 .rl-glass {
   background: var(--rl-bg-surface);
-  backdrop-filter: var(--rl-blur);
-  -webkit-backdrop-filter: var(--rl-blur);
   border: 1px solid var(--rl-border-1);
   box-shadow: inset 0 1px 0 var(--rl-specular), var(--rl-shadow);
+  contain: layout style;
 }
 
 .rl-glass-strong {
   background: var(--rl-bg-elevated);
-  backdrop-filter: var(--rl-blur);
-  -webkit-backdrop-filter: var(--rl-blur);
   border: 1px solid var(--rl-border-2);
   box-shadow: inset 0 1px 0 var(--rl-specular), var(--rl-shadow);
+  contain: layout style;
 }
 
 /* ── Viewport Layer ───────────────────────────────────────────────────── */

@@ -135,10 +135,10 @@ export class LightingRig {
 
     this.sunLight = new THREE.DirectionalLight(0xfff7ea, 2.35);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.0002;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.bias = -0.0003;
     this.sunLight.shadow.normalBias = 0.025;
-    this.sunLight.shadow.radius = 2.5;
+    this.sunLight.shadow.radius = 2.0;
     this.group.add(this.sunLight);
     this.group.add(this.sunLight.target);
 
