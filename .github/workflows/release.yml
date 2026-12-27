@@ -1,0 +1,71 @@
+name: RayLens Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to package (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install & verify
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm run bundle:check
+          npm run security:check
+          npm test
+
+      - name: Package portable Antigravity plugin bundle
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          STAGE="${RUNNER_TEMP}/raylens-release"
+          PLUGIN_DIR="${STAGE}/raylens"
+          RAYLENS_PLUGIN_DIR="${PLUGIN_DIR}" ./scripts/install-plugin.sh
+          # Strip OS-specific native sharp binary so the archive is portable across macOS/Linux/Windows (uses pngjs fallback)
+          rm -rf "${PLUGIN_DIR}/dist/node_modules"
+          mkdir -p dist-release
+          tar -czf "dist-release/raylens-plugin-${RELEASE_TAG}.tar.gz" -C "${STAGE}" raylens
+          (cd dist-release && sha256sum "raylens-plugin-${RELEASE_TAG}.tar.gz" > SHA256SUMS.txt)
+          ls -lh dist-release/
+
+      - name: Publish assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "dist-release/raylens-plugin-${RELEASE_TAG}.tar.gz" \
+              "dist-release/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "dist-release/raylens-plugin-${RELEASE_TAG}.tar.gz" \
+              "dist-release/SHA256SUMS.txt" \
+              --title "RayLens ${RELEASE_TAG}" \
+              --generate-notes
+          fi

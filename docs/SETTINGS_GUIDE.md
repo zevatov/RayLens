@@ -108,10 +108,13 @@ For multi-step Python / Blender / PIL asset scripts, you can stream real-time pr
 ```python
 from raylens_live import RayLensStage
 
-stage = RayLensStage(project_root=".")
-stage.working("Beveling hull edges & recomputing normals")
-# ... export updated .glb/.fbx or save BaseColor.png ...
-stage.synced("Stage 2/3 · Bevels & PBR updated", kind="geometry")
+with RayLensStage("Assets/Models/hero.glb", "Stage 1/2 · Refining bevels", kind="geometry"):
+    # ... export updated .glb/.fbx ...
+    pass
+
+with RayLensStage("Assets/Models/hero.glb", "Stage 2/2 · Updating BaseColor", kind="texture"):
+    # ... save updated BaseColor.png ...
+    pass
 ```
 
 RayLens watches `.raylens/live_stage.json` alongside the model and texture folders, displaying the live status pill and triggering the holographic scan-wave automatically on each reload.

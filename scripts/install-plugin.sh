@@ -59,7 +59,7 @@ const transport = new StdioClientTransport({
   args: ['${TARGET_DIR}/dist/server/index.mjs'],
   cwd: '/tmp',
 });
-const client = new Client({ name: 'raylens-install-check', version: '0.1.0' });
+const client = new Client({ name: 'raylens-install-check', version: '0.2.0' });
 await client.connect(transport);
 const tools = await client.listTools();
 const ui = await client.readResource({ uri: 'ui://raylens/viewer.html' });

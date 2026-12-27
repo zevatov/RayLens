@@ -108,10 +108,13 @@ RayLens реализует **clean-room нативную синхронизац�
 ```python
 from raylens_live import RayLensStage
 
-stage = RayLensStage(project_root=".")
-stage.working("Сглаживание фасок и пересчёт нормалей")
-# ... экспорт обновлённого .glb/.fbx или сохранение BaseColor.png ...
-stage.synced("Этап 2/3 · Фаски и PBR обновлены", kind="geometry")
+with RayLensStage("Assets/Models/hero.glb", "Этап 1/2 · Фаски и нормали", kind="geometry"):
+    # ... экспорт обновлённого .glb/.fbx ...
+    pass
+
+with RayLensStage("Assets/Models/hero.glb", "Этап 2/2 · Обновление BaseColor", kind="texture"):
+    # ... сохранение обновлённого BaseColor.png ...
+    pass
 ```
 
 RayLens отслеживает `.raylens/live_stage.json` вместе с файлом модели и папками текстур, показывая живой бейдж статуса и проигрывая голографическую волну при каждом обновлении.
