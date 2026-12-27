@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",
-    "@raylens/shared": "0.1.0",
+    "@raylens/shared": "0.2.0",
     "lucide-preact": "^1.96.0",
     "preact": "^10.29.8",
     "three": "^0.188.0",
