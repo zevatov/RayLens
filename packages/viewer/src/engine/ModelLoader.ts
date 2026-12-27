@@ -163,19 +163,64 @@ function tierToMaxSize(tier: TextureQualityTier): number {
   return 0; // native full resolution
 }
 
+function normalizeMatStem(name: string): string {
+  return name
+    .replace(/\.\d{3}$/, '')
+    .replace(/^(?:Mat|M|T|Tex|SM|SK)_/i, '')
+    .replace(/^FleetV\d+_/i, '')
+    .trim();
+}
+
+function tokenizeMatName(name: string): string[] {
+  const stop = new Set(['mat', 'tex', 'fleet', 'v4', 'v3', 'v2', 'ship', 'mod', 'prop', 'mesh', 'material']);
+  return normalizeMatStem(name)
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((x) => x.length >= 2 && !stop.has(x));
+}
+
 function scoreMaterialMatch(threeMatName: string, bindingName: string): number {
-  const a = threeMatName.toLowerCase().replace(/^mat_|^m_|^t_/i, '');
-  const b = bindingName.toLowerCase().replace(/^mat_|^m_|^t_/i, '');
-  if (!a || !b) return 1;
-  if (a === b) return 100;
-  if (a.includes(b) || b.includes(a)) return 80;
-  const ta = a.split(/[^a-z0-9]+/).filter((x) => x.length >= 3);
-  const tb = b.split(/[^a-z0-9]+/).filter((x) => x.length >= 3);
+  const rawA = threeMatName.replace(/\.\d{3}$/, '').toLowerCase();
+  const rawB = bindingName.replace(/\.\d{3}$/, '').toLowerCase();
+  if (!rawA || !rawB) return 0;
+  if (rawA === rawB) return 120;
+
+  const cleanA = normalizeMatStem(threeMatName).toLowerCase();
+  const cleanB = normalizeMatStem(bindingName).toLowerCase();
+  if (!cleanA || !cleanB) return 0;
+  if (cleanA === cleanB) return 115;
+
+  // Variant prefix match (e.g. LamboBody_arancio starts with LamboBody)
+  if (
+    cleanA.startsWith(`${cleanB}_`) ||
+    cleanA.startsWith(`${cleanB}-`) ||
+    cleanB.startsWith(`${cleanA}_`) ||
+    cleanB.startsWith(`${cleanA}-`)
+  ) {
+    return 100;
+  }
+
+  const compactA = cleanA.replace(/[^a-z0-9]/g, '');
+  const compactB = cleanB.replace(/[^a-z0-9]/g, '');
+  if (compactA === compactB) return 110;
+  if (compactB.length >= 6 && (compactA.startsWith(compactB) || compactB.startsWith(compactA))) {
+    return 90;
+  }
+
+  // Meaningful camelCase token overlap (ignoring boilerplate like Mat_, FleetV4_)
+  const ta = tokenizeMatName(threeMatName);
+  const tb = tokenizeMatName(bindingName);
+  if (ta.length === 0 || tb.length === 0) return 0;
   let hits = 0;
   for (const tok of ta) {
-    if (tb.some((x) => x.includes(tok) || tok.includes(x))) hits += 1;
+    if (tb.some((x) => x === tok || (tok.length >= 4 && x.length >= 4 && (x.includes(tok) || tok.includes(x))))) {
+      hits += 1;
+    }
   }
-  return hits * 25;
+  if (hits === 0) return 0;
+  const ratio = hits / Math.max(ta.length, tb.length);
+  return Math.round(hits * 22 + ratio * 35);
 }
 
 export class ModelLoader {
@@ -215,7 +260,15 @@ export class ModelLoader {
     }
 
     if (format === 'fbx') {
-      const loader = new FBXLoader();
+      // Prevent FBXLoader from firing forbidden file:// or relative HTTP requests inside CSP iframe;
+      // external PBR textures are streamed cleanly via our 3-tier server resolver instead.
+      const manager = new THREE.LoadingManager();
+      const blankDataUri = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      manager.setURLModifier((url) => {
+        if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+        return blankDataUri;
+      });
+      const loader = new FBXLoader(manager);
       const obj = loader.parse(ab, '');
       const anims = (obj.animations ?? []) as THREE.AnimationClip[];
       return { scene: obj, animations: anims, defaultFlipY: true };
@@ -266,8 +319,8 @@ export class ModelLoader {
 
     const bundle = this.normalizeAndCatalogScene(scene, animations, defaultFlipY, manifest);
 
-    // Stage 2: Load external PBR textures (Unity .mat / folder heuristics)
-    if (manifest.textures.length > 0) {
+    // Stage 2: Load external PBR textures & Unity .mat bindings
+    if (manifest.materials.length > 0 || manifest.textures.length > 0) {
       onProgress?.(`Loading PBR maps (${textureTier.toUpperCase()})…`, 76);
       await this.applyExternalTextures(bundle, manifest, bridge, textureTier, defaultFlipY, onProgress);
     }
@@ -294,7 +347,14 @@ export class ModelLoader {
     let vertices = 0;
     let meshCount = 0;
     const matSet = new Set<THREE.Material>();
+    const convertedMatCache = new Map<THREE.Material, THREE.Material>();
     const boneSet = new Set<THREE.Bone>();
+
+    const isPlaceholderTex = (tex: THREE.Texture | null | undefined): boolean => {
+      if (!tex) return true;
+      const src = (tex.image as { src?: string } | undefined)?.src;
+      return typeof src === 'string' && src.startsWith('data:image/gif;base64,R0lGODlhAQAB');
+    };
 
     rawScene.traverse((obj) => {
       if ((obj as THREE.Bone).isBone) {
@@ -323,20 +383,31 @@ export class ModelLoader {
         }
       }
 
-      // Upgrade non-standard materials (e.g. FBX Phong/Lambert) to MeshStandardMaterial for unified PBR & Unity URP look
+      // Upgrade non-standard materials (e.g. FBX Phong/Lambert) to MeshStandardMaterial with deduplication
       const convertMat = (m: THREE.Material): THREE.Material => {
+        const existing = convertedMatCache.get(m);
+        if (existing) return existing;
         if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           matSet.add(m);
+          convertedMatCache.set(m, m);
           return m;
         }
         const phong = m as THREE.MeshPhongMaterial;
+        const map = isPlaceholderTex(phong.map) ? null : phong.map ?? null;
+        const normalMap = isPlaceholderTex(phong.normalMap) ? null : phong.normalMap ?? null;
+        const emissiveMap = isPlaceholderTex(phong.emissiveMap) ? null : phong.emissiveMap ?? null;
+        // CRITICAL: Blender FBX exports white EmissiveColor=(1,1,1) with EmissiveFactor=0.
+        // Never turn emissiveIntensity=0 into glowing white!
+        const rawEmissiveIntensity = typeof phong.emissiveIntensity === 'number' ? phong.emissiveIntensity : 0;
+        const hasRealEmission = Boolean(emissiveMap) || rawEmissiveIntensity > 0.001;
         const std = new THREE.MeshStandardMaterial({
           name: m.name || 'Material',
           color: phong.color ? phong.color.clone() : new THREE.Color(0xd0d4dc),
-          map: phong.map ?? null,
-          normalMap: phong.normalMap ?? null,
-          emissive: phong.emissive ? phong.emissive.clone() : new THREE.Color(0x000000),
-          emissiveMap: phong.emissiveMap ?? null,
+          map,
+          normalMap,
+          emissive: hasRealEmission && phong.emissive ? phong.emissive.clone() : new THREE.Color(0x000000),
+          emissiveIntensity: hasRealEmission ? rawEmissiveIntensity : 0,
+          emissiveMap,
           roughness: 0.6,
           metalness: 0.05,
           transparent: m.transparent,
@@ -344,6 +415,7 @@ export class ModelLoader {
           side: m.side,
         });
         matSet.add(std);
+        convertedMatCache.set(m, std);
         return std;
       };
 
@@ -440,15 +512,19 @@ export class ModelLoader {
     if (manifest.materials.length === 0 || sceneMats.length === 0) return;
 
     // Match each Three.js material to its best ResolvedMaterialBinding
+    // CRITICAL: In multi-material models, NEVER blindly slap manifest.materials[0] onto an unmatched
+    // slot (such as glass, trim, or a separate metal slot) — keep its native FBX appearance instead!
     const assignments = new Map<THREE.MeshStandardMaterial, ResolvedMaterialBinding>();
+    const isSingleSlotModel = sceneMats.length === 1 && manifest.materials.length === 1;
+
     for (let i = 0; i < sceneMats.length; i++) {
       const mat = sceneMats[i];
-      if (manifest.materials.length === 1) {
+      if (isSingleSlotModel) {
         assignments.set(mat, manifest.materials[0]);
         continue;
       }
-      let best: ResolvedMaterialBinding = manifest.materials[0];
-      let bestScore = -1;
+      let best: ResolvedMaterialBinding | null = null;
+      let bestScore = 0;
       for (const b of manifest.materials) {
         const s = scoreMaterialMatch(mat.name, b.name);
         if (s > bestScore) {
@@ -456,11 +532,20 @@ export class ModelLoader {
           best = b;
         }
       }
-      // If all scores tie at 0 and counts match, fall back to index order
-      if (bestScore === 0 && i < manifest.materials.length) {
-        best = manifest.materials[i];
+      if (best && bestScore >= 40) {
+        assignments.set(mat, best);
+      } else if (manifest.materials.length === 1 && /^(?:material|default|lambert|phong|standard|mesh)/i.test(mat.name || 'material')) {
+        // Generic unnamed material in a single-binding asset
+        assignments.set(mat, manifest.materials[0]);
+      } else if (/glass|window|windshield|canopy/i.test(mat.name)) {
+        // Polish unmatched glass slots cleanly instead of leaving flat Phong defaults
+        mat.roughness = 0.08;
+        mat.metalness = 0.15;
+        if (mat.color.r > 0.7 && mat.color.g > 0.7 && mat.color.b > 0.7) {
+          mat.color.setHex(0x283648);
+        }
+        mat.needsUpdate = true;
       }
-      assignments.set(mat, best);
     }
 
     const maxSize = tierToMaxSize(textureTier);
@@ -517,7 +602,28 @@ export class ModelLoader {
       meta.binding = binding;
       meta.textureFlipY = defaultFlipY;
 
-      // Apply Unity scalar hints
+      // Apply Unity scalar & color hints (critical for color-only .mat files like metallic bronze)
+      if (binding.baseColorFactor && !binding.textures.baseColor) {
+        mat.map = null;
+        mat.color.setRGB(
+          binding.baseColorFactor[0],
+          binding.baseColorFactor[1],
+          binding.baseColorFactor[2],
+          THREE.SRGBColorSpace
+        );
+        if (binding.baseColorFactor[3] < 0.99) {
+          mat.transparent = true;
+          mat.opacity = binding.baseColorFactor[3];
+        }
+      }
+      if (binding.smoothness !== undefined && !binding.textures.maskMap && !binding.textures.roughness) {
+        mat.roughness = Math.max(0.05, Math.min(1, 1 - binding.smoothness));
+      }
+      if (binding.metallic !== undefined && !binding.textures.maskMap && !binding.textures.metallic) {
+        mat.metalness = Math.max(0, Math.min(1, binding.metallic));
+      } else if (!binding.textures.maskMap && !binding.textures.metallic && /bronze|metal|steel|chrome|iron|gold|brass|propeller/i.test(binding.name)) {
+        mat.metalness = 0.85;
+      }
       if (binding.bumpScale !== undefined) {
         mat.normalScale.set(binding.bumpScale, binding.bumpScale);
       }
@@ -527,6 +633,7 @@ export class ModelLoader {
       if (binding.alphaClip) {
         mat.alphaTest = binding.alphaCutoff ?? 0.45;
       }
+      mat.needsUpdate = true;
 
       for (const slot of priorityOrder) {
         const texId = binding.textures[slot];

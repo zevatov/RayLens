@@ -27,6 +27,8 @@ interface ParsedUnityMat {
   name: string;
   shaderName?: string;
   texGuids: Partial<Record<TextureSlotKind, string>>;
+  baseColorFactor?: [number, number, number, number];
+  metallic?: number;
   bumpScale?: number;
   smoothness?: number;
   emissionStrength?: number;
@@ -68,12 +70,134 @@ function makeId(prefix: string, absPath: string): string {
 function normalizeTokens(name: string): string[] {
   return name
     .replace(/\.[^.]+$/, '')
+    .replace(/\.\d{3}$/, '') // Strip Blender .001/.002 suffixes
     .replace(/^(?:T|Tex|Mat|M|Ref|SM|SK)_/i, '')
+    .replace(/^FleetV\d+_/i, '')
     .replace(/_?(?:LOD\d+|Rigged|SmartRig|Mixamo|Mesh|Model)$/i, '')
     .replace(/([a-z])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 2 && !['mat', 'tex', 'ref', 'stand', 'fleet', 'v4', 'v3', 'v2', 'ship', 'mod', 'prop', 'env', 'npc', 'mesh', 'body'].includes(t));
+    .filter((t) => t.length >= 2 && !['mat', 'tex', 'ref', 'stand', 'fleet', 'v4', 'v3', 'v2', 'ship', 'mod', 'prop', 'env', 'npc', 'mesh', 'body', 'base'].includes(t));
+}
+
+function normalizeMatKey(name: string): string {
+  return name
+    .replace(/\.mat$/i, '')
+    .replace(/\.\d{3}$/, '')
+    .replace(/^(?:Mat|M|T|Tex)_/i, '')
+    .replace(/^FleetV\d+_/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Fast (< 2 ms) extraction of embedded material slot names directly from FBX / GLB / GLTF / OBJ files
+ * so Unity .mat files can be bound 1:1 to exact sub-mesh material slots!
+ */
+export function extractModelMaterialNames(modelAbsPath: string): string[] {
+  try {
+    const ext = path.extname(modelAbsPath).toLowerCase();
+    const stat = fs.statSync(modelAbsPath);
+    const out = new Set<string>();
+
+    if (ext === '.fbx') {
+      // Read up to 4 MiB (material definitions sit near the front/metadata blocks in binary FBX)
+      const cap = Math.min(stat.size, 4 * 1024 * 1024);
+      const fd = fs.openSync(modelAbsPath, 'r');
+      try {
+        const buf = Buffer.alloc(cap);
+        fs.readSync(fd, buf, 0, cap, 0);
+        const raw = buf.toString('latin1');
+        // Binary FBX: `<MaterialName>\x00\x01Material`
+        const binRe = /([A-Za-z0-9_.\- ]{2,80})\x00\x01Material/g;
+        let m: RegExpExecArray | null;
+        while ((m = binRe.exec(raw)) !== null) {
+          const clean = m[1].trim();
+          if (clean && clean !== 'Material') out.add(clean);
+        }
+        // ASCII FBX: `Material::Name`
+        const ascRe = /Material::([A-Za-z0-9_.-]{2,80})/g;
+        while ((m = ascRe.exec(raw)) !== null) {
+          const clean = m[1].trim();
+          if (clean && clean !== 'Material') out.add(clean);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } else if (ext === '.obj') {
+      const cap = Math.min(stat.size, 2 * 1024 * 1024);
+      const fd = fs.openSync(modelAbsPath, 'r');
+      try {
+        const buf = Buffer.alloc(cap);
+        fs.readSync(fd, buf, 0, cap, 0);
+        const text = buf.toString('utf8');
+        const re = /^usemtl\s+(.+)$/gm;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text)) !== null) {
+          const clean = m[1].trim();
+          if (clean) out.add(clean);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } else if (ext === '.glb' && stat.size > 20) {
+      const fd = fs.openSync(modelAbsPath, 'r');
+      try {
+        const hdr = Buffer.alloc(20);
+        fs.readSync(fd, hdr, 0, 20, 0);
+        if (hdr.toString('ascii', 0, 4) === 'glTF') {
+          const jsonLen = hdr.readUInt32LE(12);
+          const chunkType = hdr.readUInt32LE(16);
+          if (chunkType === 0x4e4f534a && jsonLen > 2 && jsonLen < 8 * 1024 * 1024) {
+            const jBuf = Buffer.alloc(jsonLen);
+            fs.readSync(fd, jBuf, 0, jsonLen, 20);
+            const parsed = JSON.parse(jBuf.toString('utf8')) as { materials?: Array<{ name?: string }> };
+            for (const mat of parsed.materials ?? []) {
+              if (mat.name) out.add(mat.name.trim());
+            }
+          }
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } else if (ext === '.gltf' && stat.size < 8 * 1024 * 1024) {
+      const parsed = JSON.parse(fs.readFileSync(modelAbsPath, 'utf8')) as { materials?: Array<{ name?: string }> };
+      for (const mat of parsed.materials ?? []) {
+        if (mat.name) out.add(mat.name.trim());
+      }
+    }
+    return Array.from(out);
+  } catch {
+    return [];
+  }
+}
+
+function scoreMaterialNameDirectMatch(modelMatNames: string[], matFileStem: string): number {
+  if (modelMatNames.length === 0) return 0;
+  const candExact = matFileStem.toLowerCase();
+  const candNorm = normalizeMatKey(matFileStem);
+  if (!candNorm) return 0;
+
+  let best = 0;
+  for (const rawModelMat of modelMatNames) {
+    const modExact = rawModelMat.replace(/\.\d{3}$/, '').toLowerCase();
+    const modNorm = normalizeMatKey(rawModelMat);
+    if (!modNorm) continue;
+
+    // 1. Exact material name match (e.g. Mat_FleetV4_LamboHullBase === Mat_FleetV4_LamboHullBase)
+    if (modExact === candExact || modNorm === candNorm) {
+      best = Math.max(best, 120);
+      continue;
+    }
+    // 2. Variant suffix match (e.g. Mat_FleetV4_LamboBody_arancio starts with Mat_FleetV4_LamboBody)
+    if (
+      (modExact.startsWith(`${candExact}_`) || modExact.startsWith(`${candExact}-`) || candExact.startsWith(`${modExact}_`)) ||
+      (candNorm.length >= 6 && (modNorm.startsWith(candNorm) || candNorm.startsWith(modNorm)))
+    ) {
+      best = Math.max(best, 105);
+    }
+  }
+  return best;
 }
 
 function stripSlotSuffix(stem: string): string {
@@ -242,12 +366,26 @@ export function parseUnityMaterialFile(matPath: string): ParsedUnityMat | null {
       return fm ? Number.parseFloat(fm[1]) : undefined;
     };
 
+    const metallic = readFloat('_Metallic');
     const bumpScale = readFloat('_BumpScale');
     const smoothness = readFloat('_Smoothness');
     const emissionStrength = readFloat('_EmissionStrength');
     const alphaClipFloat = readFloat('_UseAlphaClip') ?? readFloat('_AlphaClip');
     const alphaCutoff = readFloat('_Cutoff');
     const cullMode = readFloat('_CullMode') ?? readFloat('_Cull');
+
+    let baseColorFactor: [number, number, number, number] | undefined;
+    const baseColorMatch = content.match(
+      /^\s*-\s+_(?:BaseColor|Color):\s*\{r:\s*([\d.eE+-]+),\s*g:\s*([\d.eE+-]+),\s*b:\s*([\d.eE+-]+),\s*a:\s*([\d.eE+-]+)/m
+    );
+    if (baseColorMatch) {
+      baseColorFactor = [
+        Number.parseFloat(baseColorMatch[1]),
+        Number.parseFloat(baseColorMatch[2]),
+        Number.parseFloat(baseColorMatch[3]),
+        Number.parseFloat(baseColorMatch[4]),
+      ];
+    }
 
     let emissionColor: [number, number, number] | undefined;
     const emColorMatch = content.match(
@@ -265,6 +403,8 @@ export function parseUnityMaterialFile(matPath: string): ParsedUnityMat | null {
       matPath,
       name,
       texGuids,
+      baseColorFactor,
+      metallic,
       bumpScale,
       smoothness,
       emissionStrength,
@@ -353,35 +493,44 @@ export function resolveAssetCompanionFiles(
   const watchedMatPaths: string[] = [];
 
   // ── Tier 1: Unity .mat + .meta GUID resolution ──────────────────────────
+  const modelMatNames = extractModelMaterialNames(modelAbsPath);
   const guidIndex = indexUnityMetaGuids(dirs.textureDirs);
-  if (guidIndex.size > 0) {
-    const candidateMats: Array<{ parsed: ParsedUnityMat; score: number }> = [];
+  if (guidIndex.size > 0 || modelMatNames.length > 0) {
+    const candidateMats: Array<{ parsed: ParsedUnityMat; score: number; directMatMatch: boolean }> = [];
     for (const mDir of dirs.materialDirs) {
       const isSameDir = path.resolve(mDir) === path.resolve(modelDir);
       for (const entry of safeListDir(mDir)) {
         if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.mat')) continue;
         const fullMat = path.join(mDir, entry.name);
         const matStem = path.basename(entry.name, '.mat');
-        const score = isSameDir ? Math.max(70, scoreNameMatch(modelStem, modelTokens, matStem)) : scoreNameMatch(modelStem, modelTokens, matStem);
+        const directScore = scoreMaterialNameDirectMatch(modelMatNames, matStem);
+        const stemScore = isSameDir
+          ? Math.max(70, scoreNameMatch(modelStem, modelTokens, matStem))
+          : scoreNameMatch(modelStem, modelTokens, matStem);
+        const score = Math.max(directScore, stemScore);
+        const directMatMatch = directScore >= 100;
         if (score >= 50) {
           const parsed = parseUnityMaterialFile(fullMat);
-          if (parsed && Object.keys(parsed.texGuids).length > 0) {
-            candidateMats.push({ parsed, score });
+          const hasTextures = parsed ? Object.keys(parsed.texGuids).length > 0 : false;
+          // Accept textured .mat files OR directly matched color-only .mat files (e.g. BronzePropeller)
+          if (parsed && (hasTextures || (directMatMatch && parsed.baseColorFactor))) {
+            candidateMats.push({ parsed, score, directMatMatch });
           }
         }
       }
     }
 
     candidateMats.sort((a, b) => b.score - a.score);
-    // Keep materials within a reasonable score band of the best match (allows multi-material hulls like Body + HullBase)
     const bestScore = candidateMats[0]?.score ?? 0;
-    const minKeep = bestScore >= 95 ? 70 : 50;
+    const minKeep = bestScore >= 105 ? 70 : bestScore >= 95 ? 70 : 50;
 
-    for (const { parsed, score } of candidateMats) {
-      if (score < minKeep) continue;
+    for (const { parsed, score, directMatMatch } of candidateMats) {
+      if (!directMatMatch && score < minKeep) continue;
       const binding: ResolvedMaterialBinding = {
         name: parsed.name,
         matAssetPath: path.relative(projectRoot, parsed.matPath).split(path.sep).join('/'),
+        baseColorFactor: parsed.baseColorFactor,
+        metallic: parsed.metallic,
         bumpScale: parsed.bumpScale,
         smoothness: parsed.smoothness,
         emissionStrength: parsed.emissionStrength,
@@ -392,7 +541,7 @@ export function resolveAssetCompanionFiles(
         textures: {},
       };
 
-      let boundAny = false;
+      let boundAnyTex = false;
       for (const [slotKey, guid] of Object.entries(parsed.texGuids) as Array<[TextureSlotKind, string]>) {
         const imgPath = guidIndex.get(guid);
         if (!imgPath) continue;
@@ -402,10 +551,10 @@ export function resolveAssetCompanionFiles(
           texturesByPath.set(imgPath, tex);
         }
         binding.textures[slotKey] = tex.id;
-        boundAny = true;
+        boundAnyTex = true;
       }
 
-      if (boundAny) {
+      if (boundAnyTex || (directMatMatch && parsed.baseColorFactor)) {
         materials.push(binding);
         watchedMatPaths.push(parsed.matPath);
       }

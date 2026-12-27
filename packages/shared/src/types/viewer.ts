@@ -59,6 +59,8 @@ export interface ResolvedMaterialBinding {
   name: string;
   matAssetPath?: string;
   shaderName?: string;
+  baseColorFactor?: [number, number, number, number];
+  metallic?: number;
   bumpScale?: number;
   smoothness?: number;
   emissionStrength?: number;

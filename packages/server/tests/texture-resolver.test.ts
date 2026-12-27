@@ -107,6 +107,58 @@ Material:
     expect(res.references[0].name).toBe('Ref_craft_nova_cruiser.png');
   });
 
+  it('Tier 1b: extracts embedded FBX material names to match exact .mat & color-only .mat slots', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-resolver-fbx-mats-'));
+    tempDirs.push(root);
+
+    const hullsDir = path.join(root, 'Hulls');
+    const matsDir = path.join(root, 'Materials');
+    const texDir = path.join(root, 'Textures');
+    fs.mkdirSync(hullsDir, { recursive: true });
+    fs.mkdirSync(matsDir, { recursive: true });
+    fs.mkdirSync(texDir, { recursive: true });
+
+    // Synthetic binary FBX header containing 3 embedded Material markers
+    const modelPath = path.join(hullsDir, 'sport_yacht.fbx');
+    fs.writeFileSync(
+      modelPath,
+      Buffer.concat([
+        Buffer.from('Kaydara FBX Binary  \0'),
+        Buffer.from('Mat_V4_CraftBody_yellow\x00\x01Material'),
+        Buffer.from('Mat_V4_CraftHullBase\x00\x01Material'),
+        Buffer.from('Mat_V4_BronzeProp\x00\x01Material'),
+      ])
+    );
+
+    const bodyPng = path.join(texDir, 'T_Body_BaseColor.png');
+    const hullPng = path.join(texDir, 'T_Carbon_BaseColor.png');
+    writeTinyPng(bodyPng, 64, 64);
+    writeTinyPng(hullPng, 64, 64);
+    const gBody = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const gHull = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    fs.writeFileSync(`${bodyPng}.meta`, `fileFormatVersion: 2\nguid: ${gBody}\n`);
+    fs.writeFileSync(`${hullPng}.meta`, `fileFormatVersion: 2\nguid: ${gHull}\n`);
+
+    fs.writeFileSync(
+      path.join(matsDir, 'Mat_V4_CraftBody.mat'),
+      `%YAML 1.1\nMaterial:\n  m_Name: Mat_V4_CraftBody\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: ${gBody}, type: 3}\n`
+    );
+    fs.writeFileSync(
+      path.join(matsDir, 'Mat_V4_CraftHullBase.mat'),
+      `%YAML 1.1\nMaterial:\n  m_Name: Mat_V4_CraftHullBase\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: ${gHull}, type: 3}\n`
+    );
+    fs.writeFileSync(
+      path.join(matsDir, 'Mat_V4_BronzeProp.mat'),
+      `%YAML 1.1\nMaterial:\n  m_Name: Mat_V4_BronzeProp\n  m_SavedProperties:\n    m_TexEnvs: []\n    m_Floats:\n    - _Smoothness: 0.7\n    m_Colors:\n    - _BaseColor: {r: 0.8, g: 0.54, b: 0.2, a: 1}\n`
+    );
+
+    const res = resolveAssetCompanionFiles(modelPath, root);
+    const matNames = res.materials.map((m) => m.name).sort();
+    expect(matNames).toEqual(['Mat_V4_BronzeProp', 'Mat_V4_CraftBody', 'Mat_V4_CraftHullBase']);
+    const bronze = res.materials.find((m) => m.name === 'Mat_V4_BronzeProp')!;
+    expect(bronze.baseColorFactor).toEqual([0.8, 0.54, 0.2, 1]);
+  });
+
   it('Tier 2: resolves sibling Textures/ folder PBR maps including Emission without .mat files', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-resolver-t2-'));
     tempDirs.push(root);

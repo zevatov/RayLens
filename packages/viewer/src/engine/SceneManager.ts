@@ -125,10 +125,12 @@ export class SceneManager {
   private showBounds = false;
   private showScaleRef = false;
 
-  // On-demand render & smooth fly-to loop (sleeps at 0 FPS when idle)
+  // On-demand render & smooth fly-to loop (sleeps at 0 FPS when idle, strictly <= 1 RAF)
   private rafId = 0;
+  private inTick = false;
   private dirty = true;
   private lastTickMs = 0;
+  public renderCount = 0;
   private flyAnim: {
     startPos: THREE.Vector3;
     endPos: THREE.Vector3;
@@ -162,7 +164,7 @@ export class SceneManager {
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.className = 'rl-webgl';
@@ -203,7 +205,7 @@ export class SceneManager {
 
   public markDirty(): void {
     this.dirty = true;
-    if (!this.rafId) {
+    if (!this.rafId && !this.inTick) {
       this.lastTickMs = performance.now();
       this.rafId = requestAnimationFrame((now) => this.tick(now));
     }
@@ -217,48 +219,55 @@ export class SceneManager {
 
   private tick(now: number): void {
     this.rafId = 0;
-    const dt = Math.min(0.05, Math.max(0, (now - this.lastTickMs) / 1000));
-    this.lastTickMs = now;
+    this.inTick = true;
+    try {
+      const dt = Math.min(0.05, Math.max(0, (now - this.lastTickMs) / 1000));
+      this.lastTickMs = now;
 
-    let keepRunning = false;
+      let keepRunning = false;
 
-    if (this.flyAnim) {
-      const t = Math.min(1, (now - this.flyAnim.startMs) / this.flyAnim.durationMs);
-      const ease = 1 - Math.pow(1 - t, 3);
-      this.camera.position.lerpVectors(this.flyAnim.startPos, this.flyAnim.endPos, ease);
-      this.controls.target.lerpVectors(this.flyAnim.startTarget, this.flyAnim.endTarget, ease);
-      if (t >= 1) {
-        this.flyAnim = null;
-      } else {
+      if (this.flyAnim) {
+        const t = Math.min(1, (now - this.flyAnim.startMs) / this.flyAnim.durationMs);
+        const ease = 1 - Math.pow(1 - t, 3);
+        this.camera.position.lerpVectors(this.flyAnim.startPos, this.flyAnim.endPos, ease);
+        this.controls.target.lerpVectors(this.flyAnim.startTarget, this.flyAnim.endTarget, ease);
+        if (t >= 1) {
+          this.flyAnim = null;
+        } else {
+          keepRunning = true;
+        }
+        this.dirty = true;
+      }
+
+      // controls.update() may fire 'change' synchronously -> markDirty() is guarded by inTick!
+      const dampingChanged = this.controls.update();
+      if (dampingChanged) {
         keepRunning = true;
+        this.dirty = true;
       }
-      this.dirty = true;
-    }
 
-    const dampingChanged = this.controls.update();
-    if (dampingChanged) {
-      keepRunning = true;
-      this.dirty = true;
-    }
-
-    if (this.animRig.isAnimating()) {
-      this.animRig.update(dt);
-      this.renderer.shadowMap.needsUpdate = true;
-      keepRunning = true;
-      this.dirty = true;
-      if (now - this.lastAnimEmitMs > 120) {
-        this.lastAnimEmitMs = now;
-        this.onFrameCallback?.(this.animRig.getState());
+      if (this.animRig.isAnimating()) {
+        this.animRig.update(dt);
+        this.renderer.shadowMap.needsUpdate = true;
+        keepRunning = true;
+        this.dirty = true;
+        if (now - this.lastAnimEmitMs > 120) {
+          this.lastAnimEmitMs = now;
+          this.onFrameCallback?.(this.animRig.getState());
+        }
       }
-    }
 
-    if (this.dirty) {
-      this.dirty = false;
-      this.renderer.render(this.scene, this.camera);
-    }
+      if (this.dirty) {
+        this.dirty = false;
+        this.renderer.render(this.scene, this.camera);
+        this.renderCount += 1;
+      }
 
-    if (keepRunning) {
-      this.rafId = requestAnimationFrame((nextNow) => this.tick(nextNow));
+      if ((keepRunning || this.dirty) && !this.rafId) {
+        this.rafId = requestAnimationFrame((nextNow) => this.tick(nextNow));
+      }
+    } finally {
+      this.inTick = false;
     }
   }
 

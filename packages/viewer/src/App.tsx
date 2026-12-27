@@ -258,11 +258,16 @@ export function App() {
 
     sm.setOnFrame((a) => setAnim(a));
 
-    // Reproject 3D pins when camera moves
+    // Reproject 3D pins when camera moves (throttled to <= 1 RAF, zero work when no pins)
+    let pinProjRaf = 0;
     const onCamChange = () => {
-      if (pinsRef.current.length > 0) {
-        setProjectedPins(sm.projectPinsToScreen(pinsRef.current));
-      }
+      if (pinsRef.current.length === 0 || pinProjRaf) return;
+      pinProjRaf = requestAnimationFrame(() => {
+        pinProjRaf = 0;
+        if (pinsRef.current.length > 0) {
+          setProjectedPins(sm.projectPinsToScreen(pinsRef.current));
+        }
+      });
     };
     sm.controls.addEventListener('change', onCamChange);
 
@@ -337,9 +342,51 @@ export function App() {
         sm.markDirty();
       },
       loadDemo: () => loadDemoProbe(),
+      getRenderCount: () => sm.renderCount,
+      loadTestAsset: async (manifestObj: AssetManifest, modelBytesB64: string, texDataUrls: Record<string, { url: string; width: number; height: number }>) => {
+        const bin = atob(modelBytesB64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const mockBridge = {
+          fetchAssetBytes: async () => ({ bytes, format: manifestObj.loadFormat }),
+          fetchTextureBlobUrl: async (_aid: string, tid: string) => {
+            const entry = texDataUrls[tid];
+            return { blobUrl: entry.url, width: entry.width, height: entry.height };
+          },
+        } as unknown as McpAppBridge;
+        const bundle = await sm.loader.loadFromManifest(manifestObj, 0, mockBridge, 'native');
+        const res = sm.mountBundle(bundle, { preserveCameraView: false });
+        setManifest(manifestObj);
+        setStats(res.stats);
+        setParts(res.parts);
+        setTextures(res.textures);
+        setAnim(res.anim);
+        const meshDebug: Array<Record<string, unknown>> = [];
+        bundle.root.traverse((o) => {
+          if ((o as unknown as { isMesh?: boolean }).isMesh) {
+            const m = (o as unknown as { material: unknown }).material as { name?: string; color?: { getHexString: () => string }; map?: unknown; normalMap?: unknown; metalness?: number; roughness?: number };
+            const list = Array.isArray(m) ? m : [m];
+            meshDebug.push({
+              mesh: o.name,
+              mats: list.map((x) => ({
+                name: x?.name,
+                color: x?.color?.getHexString?.(),
+                hasMap: Boolean(x?.map),
+                mapImg: Boolean((x?.map as { image?: unknown } | undefined)?.image),
+                hasNorm: Boolean(x?.normalMap),
+                metalness: x?.metalness,
+                roughness: x?.roughness,
+                binding: bundle.materialMeta.get((x as { uuid?: string })?.uuid || '')?.binding?.name || null,
+              })),
+            });
+          }
+        });
+        return { stats: res.stats, meshDebug };
+      },
     };
 
     return () => {
+      if (pinProjRaf) cancelAnimationFrame(pinProjRaf);
       offTheme();
       sm.controls.removeEventListener('change', onCamChange);
       themeEngine.dispose();
@@ -453,7 +500,7 @@ export function App() {
       } finally {
         busy = false;
       }
-    }, 650);
+    }, 1400);
     return () => clearInterval(timer);
   }, [capabilities.connected, lodIndex]);
 
