@@ -11,11 +11,11 @@ Thank you for your interest in improving **RayLens**! Every bug report, UX polis
 ### Clone, Build & Verify
 
 ```bash
-git clone https://github.com/stanislavzevatov/RayLens.git
+git clone https://github.com/zevatov/RayLens.git
 cd RayLens
 npm install
-npm run typecheck
 npm run build
+npm run typecheck
 npm test
 npm run bundle:check
 npm run security:check
@@ -42,7 +42,7 @@ RAYLENS_VIEWER_HTML="$PWD/packages/viewer/dist/index.html" node packages/server/
 1. **Compact AI Context Surface:** Keep model-visible MCP tools compact (`open_model`, `list_models`, `get_pins`, `control_view`, `capture_view`, `resolve_pin`; tool responses `< 32 KB`). Heavy binary chunks, textures, and pin writes must stay on `visibility: ["app"]` tools (`< 1 MiB` per call).
 2. **CSP-Strict Single-File Viewer:** `packages/viewer/dist/index.html` must stay `< 10 MiB` with zero external URLs (`npm run bundle:check`).
 3. **UV Coordinate Parity:** `uvHit.uvWrapped` is always canonical **Bottom-Left** (`V=0` bottom, `V=1` top), and `uvHit.baseColorPixelTopLeft` is always **Top-Left** (`py = H - 1 - floor(v * H)`), ensuring compatibility with `UnityGrab`, PIL/OpenCV scripts, Blender, and Unity.
-4. **Clean-Room MIT License:** Do not copy GPL/proprietary code or stylesheets into this repository. Theme integration with third-party workbench plugins (such as Obsidian Prism) must remain clean-room via public `postMessage` / CSS variables / read-only JSON parsing.
+4. **Clean-Room MIT License:** Do not copy GPL/proprietary code or stylesheets into this repository. Theme integration with third-party workbench plugins (such as [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)) must remain clean-room via public `postMessage` / CSS variables / read-only JSON parsing.
 5. **Zero-Leak Hygiene:** Never commit personal paths, private asset names, tokens, or proprietary test models (`npm run security:check`).
 
 ## Pull Request Checklist

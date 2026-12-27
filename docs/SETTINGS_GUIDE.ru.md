@@ -17,7 +17,7 @@ MCP-сервер RayLens (`packages/server/dist/index.js` или установ�
 | Флаг CLI | Переменная окружения | По умолчанию | Назначение |
 | :--- | :--- | :--- | :--- |
 | `--workspace <dir>` | `RAYLENS_WORKSPACE` | `process.cwd()` | Корневая директория для поиска моделей в `list_models` и `open_model({})`. |
-| `--data-dir <dir>` | `RAYLENS_CACHE_DIR` | `<os.tmpdir()>/raylens-cache` | Папка кеша Fast-Start конвертаций `.fbx → .glb` (`glb/`). В плагине Antigravity передаётся через `${DATA_DIR}`. |
+| `--data-dir <dir>` | `RAYLENS_CACHE_DIR` | `<os.tmpdir()>/raylens-cache` | Постоянная папка для Fast-Start кеша `.fbx → .glb` (`glb/`) и структурированной истории `recent.json`. В плагине Antigravity передаётся через `${PLUGIN_DATA}`. |
 | `--viewer-html <path>` | `RAYLENS_VIEWER_HTML` | Авто-поиск `dist/viewer/index.html` | Переопределение пути к single-file HTML вьюеру (удобно для dev-режима Vite watch). |
 | — | `RAYLENS_BLENDER_PATH` | Авто-поиск в ОС | Явный путь к бинарнику `blender` для Fast-Start `.fbx → .glb` кеша. |
 | — | `RAYLENS_PLUGIN_DIR` | `~/.gemini/config/plugins/raylens` | Целевая директория установки для `./scripts/install-plugin.sh`. |
@@ -47,8 +47,8 @@ MCP-сервер RayLens (`packages/server/dist/index.js` или установ�
 
 ### Приоритет 3-уровневого авто-поиска текстур
 1. **Unity `.mat` + `.meta` GUID:** Парсит соседние YAML-файлы `Materials/*.mat` (`_BaseMap`, `_MainTex`, `_BumpMap`, `_MaskMap`, `_EmissionMap` и др.) и сопоставляет 32-символьные GUID из `*.meta` в `Textures/`.
-2. **Эвристики папок и суффиксов:** Находит карты (`_BaseColor`, `_Albedo`, `_Normal`, `_MaskMap`, `_ORM`, `_Metallic`, `_Roughness`, `_Smoothness`, `_AO`, `_Emission`) рядом с моделью и в `Textures/` / `Maps/`.
-3. **Встроенные карты и компаньоны:** Использует встроенные карты glTF/FBX, находит варианты `LODs/*_LOD1/2.*` и 2D-концепты в `Refs/`.
+2. **Эвристики папок и рабочих суффиксов:** Находит карты (`_BaseColor`, `_Albedo`, `_Normal`, `_MaskMap`, `_ORM`, `_Metallic`, `_Roughness`, `_Smoothness`, `_AO`, `_Emission`) рядом с моделью и в `Textures/` / `Maps/`, автоматически отбрасывая рабочие суффиксы (`_wn`, `_fixed`, `_textured`, `_rigged`, `_mixamo`, `_class_a` и др.).
+3. **Кешированный индекс по проекту + встроенные карты и компаньоны:** Находит `.mat`/`.meta` и текстуры по всему проекту даже для staging-моделей вне финальной папки материалов, декодирует встроенные карты glTF/FBX через CSP-безопасный `HTMLImageElement`, находит `LODs/*_LOD1/2.*` и 2D-концепты в `Refs/`. Также путь к текстурам можно задать явно через `open_model({ path, texturesDir })`.
 
 ### Раскладка каналов Unity `MaskMap`
 | Канал MaskMap | Смысл | Слот Three.js PBR |
@@ -87,14 +87,31 @@ MCP-сервер RayLens (`packages/server/dist/index.js` или установ�
 
 ## 5. Синхронизация с Obsidian Prism
 
-RayLens реализует **clean-room нативную синхронизацию тем** с плагином Obsidian Prism (100% MIT, без заимствования GPL-кода):
+RayLens реализует **clean-room нативную синхронизацию тем** с **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** от [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism) (100% MIT, без заимствования GPL-кода):
 
 1. **Слой 1 (SEP-1865 Host Context):** Слушает `app.onhostcontextchanged` и применяет `applyDocumentTheme()` + `applyHostStyleVariables()`.
-2. **Слой 2 (Живой мост Workbench):** Слушает `window.postMessage` (`theme-change` и `ag-prism-workbench-sync`) для мгновенного переключения.
+2. **Слой 2 (Живой мост Workbench):** Слушает `window.postMessage` (`theme-change` и `ag-prism-workbench-sync`) для мгновенного переключения и динамически пробрасывает CSS-переменные для прямой совместимости с будущими версиями Obsidian Prism.
 3. **Слой 3 (Read-Only синхронизация конфига):** Сервер отслеживает `~/.gemini/config/plugins/obsidian-prism/config.json` строго в режиме чтения и повторяет:
    - **4 палитры:** `Obsidian Dark`, `Warm Charcoal`, `Daylight Crystal`, `Warm Alabaster`
    - **5 акцентов:** `Follow`, `Cobalt`, `Iris`, `Amber`, `Mono`
    - **3 стиля углов:** `Sharp`, `Balanced`, `Soft`
    - **Поверхности и сетка:** Эффект Smoked Glass, уважение `Reduced Motion` и адаптивная вёрстка для узкой боковой панели от `332px`.
 
-Если Obsidian Prism не установлен, RayLens аккуратно использует стандартные светлую и тёмную темы Antigravity без предупреждений.
+Если Obsidian Prism не установлен, RayLens аккуратно работает в **100% чистой нативной стилистике Antigravity** (`data-palette="host"`) без предупреждений. Также тему всегда можно переключить вручную внутри вьюера через **Display → UI Theme** (`Auto`, `Antigravity`, `Obsidian`, `Warm`, `Crystal`, `Alabaster`).
+
+---
+
+## 6. Живой стриминг стадий (`scripts/raylens_live.py`)
+
+Для многошаговых Python / Blender / PIL скриптов обработки моделей можно транслировать стадии работы прямо во вьюпорт RayLens с помощью встроенного хелпера [`scripts/raylens_live.py`](../scripts/raylens_live.py) (без внешних зависимостей):
+
+```python
+from raylens_live import RayLensStage
+
+stage = RayLensStage(project_root=".")
+stage.working("Сглаживание фасок и пересчёт нормалей")
+# ... экспорт обновлённого .glb/.fbx или сохранение BaseColor.png ...
+stage.synced("Этап 2/3 · Фаски и PBR обновлены", kind="geometry")
+```
+
+RayLens отслеживает `.raylens/live_stage.json` вместе с файлом модели и папками текстур, показывая живой бейдж статуса и проигрывая голографическую волну при каждом обновлении.

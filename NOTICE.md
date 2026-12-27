@@ -15,4 +15,4 @@ This project builds on outstanding open-source libraries, each retaining its res
 
 ## Clean-Room Theme Interoperability Notice
 
-RayLens provides native visual interoperability with the **Obsidian Prism** Antigravity visual theme plugin strictly via clean-room methods (SEP-1865 host CSS custom properties, public `window.postMessage` theme events, and read-only JSON preference parsing of `config.json`). Zero source code, stylesheets, or assets from Obsidian Prism are copied or redistributed in this repository.
+RayLens provides native visual interoperability with **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** (by [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism)) strictly via clean-room methods (SEP-1865 host CSS custom properties, public `window.postMessage` theme events, and read-only JSON preference parsing of `config.json`). Zero source code, stylesheets, or assets from Obsidian Prism are copied or redistributed in this repository.

@@ -1,6 +1,6 @@
 {
   "name": "raylens",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast, local-first 3D WebGL model viewer and visual review/pinning MCP App (SEP-1865) for Google Antigravity, Claude Desktop, and Cursor.",
   "license": "MIT",
   "author": "Stanislav Zevatov <https://github.com/zevatov>",
