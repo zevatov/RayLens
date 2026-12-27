@@ -1,6 +1,6 @@
 <div align="center">
 
-🌐 **[English](README.md)** · **Русский**
+**[English](README.md)** · **Русский**
 
 <br />
 
@@ -13,19 +13,19 @@
 [![License](https://img.shields.io/badge/License-MIT-38d4c2?style=for-the-badge)](LICENSE)
 [![Local-First](https://img.shields.io/badge/100%25_Local--First-Zero_Telemetry-10b981?style=for-the-badge)](SECURITY.md)
 [![Obsidian Prism](https://img.shields.io/badge/Obsidian_Prism-Synced-9a88ff?style=for-the-badge)](https://github.com/RMvdesi/obsidian-prism)
-[![Hosts](https://img.shields.io/badge/Совместимость-Antigravity_%C2%B7_Claude_%C2%B7_Cursor-2a2f45?style=for-the-badge)](#-быстрый-старт)
+[![Hosts](https://img.shields.io/badge/Совместимость-Antigravity_%C2%B7_Claude_%C2%B7_Cursor-2a2f45?style=for-the-badge)](#быстрый-старт)
 
 **Лёгкий local-first 3D WebGL-просмотрщик и живой двусторонний мост визуального ревью «Человек ↔ AI-агент» прямо в боковой панели Google Antigravity.**
 <br />
 Проверяйте `.glb`, `.gltf`, `.fbx`, `.obj` и `.stl` модели *до* импорта в игровой движок — наблюдайте за правками агента в реальном времени с голографической волной обновления, раскладывайте каналы Unity `MaskMap`, разбирайте сборные ассеты ползунком `Explode`, просматривайте Mixamo-анимации, выделяйте дефекты 3D-сферой с точным UV-пикселем `(px, py)` и сверяйте фиксы **ДО | ПОСЛЕ** с того же ракурса.
 
-[Быстрый старт](#-быстрый-старт) · [Живые демо](#-живые-демо-вьюпорта) · [Возможности](#-возможности) · [Синхронизация Obsidian Prism](#-синхронизация-стилей-с-obsidian-prism) · [MCP-инструменты](#-компактные-mcp-инструменты) · [Настройки](docs/SETTINGS_GUIDE.ru.md) · [English Version](README.md)
+[Быстрый старт](#быстрый-старт) · [Живые демо](#живые-демо-вьюпорта) · [Возможности](#возможности) · [Синхронизация Obsidian Prism](#синхронизация-стилей-с-obsidian-prism) · [MCP-инструменты](#компактные-mcp-инструменты) · [Настройки](docs/SETTINGS_GUIDE.ru.md) · [English Version](README.md)
 
 </div>
 
 ---
 
-## 🎬 Живые демо вьюпорта
+## Живые демо вьюпорта
 
 <div align="center">
 
@@ -51,7 +51,7 @@
 </table>
 
 <details>
-<summary>📸 <strong>Статичные скриншоты в высоком разрешении</strong> (Обзор + переключатель тем, Инспектор текстур и UV, 3D-сфера и пины)</summary>
+<summary><strong>Статичные скриншоты в высоком разрешении</strong> (Обзор + переключатель тем, Инспектор текстур и UV, 3D-сфера и пины)</summary>
 <br />
 <table>
   <tr>
@@ -73,7 +73,7 @@
 
 ---
 
-## 🎯 Зачем нужен RayLens?
+## Зачем нужен RayLens?
 
 Когда вы работаете над 3D-ассетами вместе с AI-агентом (скрипты Blender, генерации Meshy/Hunyuan, процедурные пропсы, правка PBR-текстур, риггинг), визуальное ревью обычно ломается в трёх местах:
 
@@ -81,11 +81,11 @@
 2. **Неточные текстовые правки:** Фраза *«подправь пятно сверху слева на корпусе»* заставляет агента гадать. В **RayLens** вы просто ставите **3D-сферу** прямо на дефект — агент мгновенно получает **3D-координату**, **нормаль**, **имя саб-меша**, **UV `(u, v)`**, **точный top-left пиксель `(px, py)` на `BaseColor.png`**, **`texelsPerMeter`** и **расчётный радиус кисти в пикселях**.
 3. **Тяжёлые комбайны и раздутый контекст:** Внешние CAD-просмотрщики не связаны с IDE и агентом. RayLens собран в **1.35 MiB** single-file HTML MCP App (`ui://raylens/viewer.html`) со строгим CSP, **0 FPS в простое** и открывает для модели всего **6 компактных инструментов**, не засоряя контекстное окно.
 
-> 💡 **Работаете с 3D прямо внутри Unity?** Загляните в **[UnityGrab](https://github.com/zevatov/unity-grab)** — наш родственный open-source UPM-пакет (*«React Grab + Agentation для Unity 3D и uGUI»*). **RayLens** закрывает проверку и живой просмотр сырых `.glb` / `.fbx` / `.obj`-моделей *до* импорта в движок, а **[UnityGrab](https://github.com/zevatov/unity-grab)** позволяет кликать по 3D-пропам, коллайдерам, URP-шейдерам и uGUI прямо в Unity Play Mode (`[F9]`) и Scene View (`[Shift+G]`). Оба инструмента используют единый UV-паспорт `(px, py)` (`uvHit.baseColorPixelTopLeft`, `texelsPerMeter`) и замкнутый цикл проверки **`ДО | ПОСЛЕ`**.
+> **Работаете с 3D прямо внутри Unity?** Загляните в **[UnityGrab](https://github.com/zevatov/unity-grab)** — наш родственный open-source UPM-пакет (*«React Grab + Agentation для Unity 3D и uGUI»*). **RayLens** закрывает проверку и живой просмотр сырых `.glb` / `.fbx` / `.obj`-моделей *до* импорта в движок, а **[UnityGrab](https://github.com/zevatov/unity-grab)** позволяет кликать по 3D-пропам, коллайдерам, URP-шейдерам и uGUI прямо в Unity Play Mode (`[F9]`) и Scene View (`[Shift+G]`). Оба инструмента используют единый UV-паспорт `(px, py)` (`uvHit.baseColorPixelTopLeft`, `texelsPerMeter`) и замкнутый цикл проверки **`ДО | ПОСЛЕ`**.
 
 ---
 
-## ✨ Возможности
+## Возможности
 
 ### 1. Поддержка форматов, 3-уровневый резолвер текстур и Fast-Start кеш
 - **Форматы:** Нативная загрузка `.glb`, `.gltf` (`MeshoptDecoder`), `.fbx`, `.obj` и `.stl` — с **CSP-безопасным декодером встроенных текстур GLB/FBX** (`HTMLImageElement` вместо заблокированного `fetch(blob:)`), поэтому модели с встроенными картами всегда открываются с текстурами в строгом iframe Antigravity.
@@ -133,7 +133,7 @@
 
 ---
 
-## 🎨 Синхронизация стилей с Obsidian Prism
+## Синхронизация стилей с Obsidian Prism
 
 RayLens **нативно синхронизирован с [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** *(Optical UI & Motion Suite для Google Antigravity от [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism))* — вы можете свободно менять темы и стили прямо в Obsidian Prism, и RayLens мгновенно подстроится под ваш интерфейс.
 
@@ -146,7 +146,7 @@ RayLens **нативно синхронизирован с [Obsidian Prism](http
 
 ---
 
-## 🚀 Быстрый старт
+## Быстрый старт
 
 ### Требования
 - **Node.js 20+** и **npm 10+**
@@ -189,7 +189,7 @@ npm install
 
 ---
 
-## 🛠️ Компактные MCP-инструменты
+## Компактные MCP-инструменты
 
 Чтобы не тратить токены контекста модели, наружу выведено всего **6 компактных инструментов** (ответы `<= 32 KB`), а передача геометрии чанками, ресайз текстур, история проекта, file-watch поллинг и запись пинов работают через **9 скрытых `visibility: ["app"]` инструментов** (`< 1 MiB` на вызов):
 
@@ -203,7 +203,7 @@ npm install
 | `resolve_pin` | Обновить статус пина (`in_progress`, `fixed`, `approved`, `wontfix`). При `status: "fixed", verify: true` автоматически снимает `AFTER` и клеит `BEFORE \| AFTER`. |
 
 <details>
-<summary>🔌 <strong>Скрытые App-Only инструменты (<code>visibility: ["app"]</code>)</strong></summary>
+<summary><strong>Скрытые App-Only инструменты (<code>visibility: ["app"]</code>)</strong></summary>
 
 - `app_fetch_asset_chunk` — передача бинарной геометрии чанками `<= 512 KB`.
 - `app_fetch_texture` — передача ресайзнутых (`1K` / `2K` / `Native`) PBR-карт (или напрямую с диска без перекодирования) и 2D-референсов.
@@ -218,7 +218,7 @@ npm install
 
 ---
 
-## ⌨️ Горячие клавиши
+## Горячие клавиши
 
 | Клавиша | Действие |
 | :--- | :--- |
@@ -235,17 +235,17 @@ npm install
 
 ---
 
-## 🔒 Приватность, безопасность и производительность
+## Приватность, безопасность и производительность
 
 - **0 внешних сетевых запросов:** `packages/viewer/dist/index.html` весит **1.35 MiB** (`368 kB` gzip) и содержит **0** внешних скриптов, шрифтов и URL — проверяется в CI через `npm run bundle:check`.
 - **Рендер по требованию (0 FPS в простое):** Three.js рендерит кадры только при вращении камеры, воспроизведении анимации или проходе 650-мс волны обновления — нулевая нагрузка на GPU и батарею в покое.
 - **100% Local-First:** Модели, текстуры и `.raylens/` никогда не покидают ваш компьютер.
 - **Clean-Room MIT:** Все зависимости под пермиссивными лицензиями; интеграция с **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** выполнена исключительно через CSS-токены, `postMessage` и read-only чтение JSON (см. [NOTICE.md](NOTICE.md)).
-- **Гигиена сессий для AI:** `.raylens/pins.md` строго отделяет **🔴 TODO — Open Pins** от **🟡 Already Fixed by AI — DO NOT RE-FIX**, чтобы агент никогда не чинил уже исправленные пины повторно.
+- **Гигиена сессий для AI:** `.raylens/pins.md` строго отделяет `TODO — Open Pins` от `Already Fixed by AI — DO NOT RE-FIX`, чтобы агент никогда не чинил уже исправленные пины повторно.
 
 ---
 
-## 🧩 Разработка и проверка
+## Разработка и проверка
 
 ```bash
 npm run build           # Сборка shared, viewer (single-file HTML) и server
@@ -263,7 +263,7 @@ RAYLENS_TEST_ASSETS_DIR=/path/to/your/3d-assets node scripts/verify-local-assets
 
 ---
 
-## 🗺️ Дорожная карта
+## Дорожная карта
 
 - [x] Single-file Three.js WebGL2 MCP App (`~1.35 MiB`, строгий CSP, 0 FPS в простое) по спецификации SEP-1865
 - [x] 3-уровневый резолвер Unity `.mat`/`.meta` GUID + проектный индекс для staging-моделей + распаковщик `MaskMap` + Fast-Start Blender `.fbx → .glb` кеш
@@ -276,22 +276,20 @@ RAYLENS_TEST_ASSETS_DIR=/path/to/your/3d-assets node scripts/verify-local-assets
 
 ---
 
-## 🌐 Экосистема, благодарности и автор
+## Связанные проекты и автор
 
-Создано **[Станиславом Зеватовым](https://github.com/zevatov)** как часть линейки локальных open-source инструментов для разработчиков и AI-агентов:
+Создано **[Станиславом Зеватовым](https://github.com/zevatov)**:
 
 | Проект | Назначение |
 | :--- | :--- |
 | **RayLens** *(этот репозиторий)* | Офлайн 3D WebGL-просмотрщик, живой превью правок агента и инструмент визуального ревью MCP App до импорта в движок |
 | **[UnityGrab](https://github.com/zevatov/unity-grab)** | **Родственный инструмент для Unity 3D и uGUI** — внутридвижковые пины, точный UV-пиксель и проверка `BEFORE \| AFTER` прямо в Unity 2022.3+ / Unity 6 |
-| **[SingAR](https://github.com/zevatov/SingAR)** | Нативный голосовой ввод, ассистент диктовки и vibe-кодинга для macOS (локальный Whisper + Metal) |
-| **[ReTypeR](https://github.com/zevatov/ReTypeR)** | Нативная утилита для macOS, исправляющая текст в неправильной раскладке (`ghbdtn` → `привет`, 100% офлайн) |
 
-**Партнёр по визуальным темам:**
-- 🎨 **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** от [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism) — оптический набор тем и анимаций для Google Antigravity. RayLens из коробки синхронизируется с палитрами, акцентами и скруглениями Obsidian Prism.
+**Интеграция тем:**
+- **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** от [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism) — оптический набор тем и анимаций для Google Antigravity. RayLens из коробки синхронизируется с палитрами, акцентами и скруглениями Obsidian Prism.
 
 <div align="center">
 
-💬 Новости и заметки о разработке: **[t.me/vostr_dev](https://t.me/vostr_dev)** · Лицензия **[MIT](LICENSE)**
+Новости и заметки о разработке: **[t.me/vostr_dev](https://t.me/vostr_dev)** · Лицензия **[MIT](LICENSE)**
 
 </div>

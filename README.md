@@ -1,6 +1,6 @@
 <div align="center">
 
-🌐 **English** · **[Русский](README.ru.md)**
+**English** · **[Русский](README.ru.md)**
 
 <br />
 
@@ -13,19 +13,19 @@
 [![License](https://img.shields.io/badge/License-MIT-38d4c2?style=for-the-badge)](LICENSE)
 [![Local-First](https://img.shields.io/badge/100%25_Local--First-Zero_Telemetry-10b981?style=for-the-badge)](SECURITY.md)
 [![Obsidian Prism](https://img.shields.io/badge/Obsidian_Prism-Synced-9a88ff?style=for-the-badge)](https://github.com/RMvdesi/obsidian-prism)
-[![Hosts](https://img.shields.io/badge/Works_With-Antigravity_%C2%B7_Claude_%C2%B7_Cursor-2a2f45?style=for-the-badge)](#-quick-start)
+[![Hosts](https://img.shields.io/badge/Works_With-Antigravity_%C2%B7_Claude_%C2%B7_Cursor-2a2f45?style=for-the-badge)](#quick-start)
 
 **A lightweight, local-first 3D WebGL model viewer and live visual QA pinning bridge directly inside the Google Antigravity side pane.**
 <br />
 Inspect `.glb`, `.gltf`, `.fbx`, `.obj`, and `.stl` models *before* importing them into your game engine — watch AI edits stream live with a holographic scan-wave, unpack Unity `MaskMap` channels, explode multi-part assemblies, scrub Mixamo animations, drop 3D sphere review pins with exact UV `(px, py)` pixel passports, and verify fixes **BEFORE | AFTER** from the exact same camera pose.
 
-[Quick Start](#-quick-start) · [Live Demos](#-live-viewport-demos) · [Features](#-feature-overview) · [Obsidian Prism Sync](#-obsidian-prism-theme-sync) · [MCP Tools](#-compact-mcp-tool-surface) · [Settings Guide](docs/SETTINGS_GUIDE.md) · [Русская версия](README.ru.md)
+[Quick Start](#quick-start) · [Live Demos](#live-viewport-demos) · [Features](#feature-overview) · [Obsidian Prism Sync](#obsidian-prism-theme-sync) · [MCP Tools](#compact-mcp-tool-surface) · [Settings Guide](docs/SETTINGS_GUIDE.md) · [Русская версия](README.ru.md)
 
 </div>
 
 ---
 
-## 🎬 Live Viewport Demos
+## Live Viewport Demos
 
 <div align="center">
 
@@ -51,7 +51,7 @@ Inspect `.glb`, `.gltf`, `.fbx`, `.obj`, and `.stl` models *before* importing th
 </table>
 
 <details>
-<summary>📸 <strong>View High-Resolution Static Screenshots</strong> (Overview + UI Theme Switcher, Texture &amp; UV Inspector, 3D Sphere Pinning)</summary>
+<summary><strong>View High-Resolution Static Screenshots</strong> (Overview + UI Theme Switcher, Texture &amp; UV Inspector, 3D Sphere Pinning)</summary>
 <br />
 <table>
   <tr>
@@ -73,7 +73,7 @@ Inspect `.glb`, `.gltf`, `.fbx`, `.obj`, and `.stl` models *before* importing th
 
 ---
 
-## 🎯 Why RayLens?
+## Why RayLens?
 
 When collaborating with AI agents on 3D assets (Blender scripts, Meshy/Hunyuan outputs, procedural props, PBR texture repairs, rigging), visual QA breaks down in three places:
 
@@ -81,11 +81,11 @@ When collaborating with AI agents on 3D assets (Blender scripts, Meshy/Hunyuan o
 2. **Vague Text Feedback:** Saying *"fix the scratch on the upper-left side of the hull"* forces the AI to guess coordinates. With **RayLens**, you drop a **3D Sphere Brush** directly on the defect — the agent instantly receives the exact **3D world point**, **normal**, **sub-mesh name**, **UV `(u, v)`**, **top-left pixel `(px, py)` on `BaseColor.png`**, **`texelsPerMeter`**, and **estimated pixel brush radius**.
 3. **Heavy Standalone Viewers & Bloated Context:** Heavy CAD suites live outside your IDE and don't talk to AI agents. RayLens ships as a **1.35 MiB** single-file CSP-strict WebGL2 MCP App (`ui://raylens/viewer.html`) with **0 FPS idle drain** and only **6 compact model-visible tools**, keeping your agent's context window clean.
 
-> 💡 **Working with 3D inside Unity too?** Check out **[UnityGrab](https://github.com/zevatov/unity-grab)** — our sister open-source UPM package (*"React Grab + Agentation for Unity 3D & uGUI"*). Use **RayLens** to inspect, live-stream, and QA raw `.glb` / `.fbx` / `.obj` assets *before* engine import, and **[UnityGrab](https://github.com/zevatov/unity-grab)** to pin 3D props, colliders, URP shaders, and uGUI widgets directly inside Unity Play Mode (`[F9]`) and Scene View (`[Shift+G]`). Both share the exact same UV `(px, py)` pixel passport (`uvHit.baseColorPixelTopLeft`, `texelsPerMeter`) and closed-loop **`BEFORE | AFTER`** verification workflow.
+> **Working with 3D inside Unity too?** Check out **[UnityGrab](https://github.com/zevatov/unity-grab)** — our sister open-source UPM package (*"React Grab + Agentation for Unity 3D & uGUI"*). Use **RayLens** to inspect, live-stream, and QA raw `.glb` / `.fbx` / `.obj` assets *before* engine import, and **[UnityGrab](https://github.com/zevatov/unity-grab)** to pin 3D props, colliders, URP shaders, and uGUI widgets directly inside Unity Play Mode (`[F9]`) and Scene View (`[Shift+G]`). Both share the exact same UV `(px, py)` pixel passport (`uvHit.baseColorPixelTopLeft`, `texelsPerMeter`) and closed-loop **`BEFORE | AFTER`** verification workflow.
 
 ---
 
-## ✨ Feature Overview
+## Feature Overview
 
 ### 1. Multi-Format Loading, Tier-3 Texture Resolver & Fast-Start Cache
 - **Formats:** Native `.glb`, `.gltf` (`MeshoptDecoder`), `.fbx`, `.obj`, and `.stl` — with a **CSP-safe embedded GLB/FBX texture loader** (`HTMLImageElement` instead of `fetch(blob:)`) so textures render reliably inside strict Antigravity iframes.
@@ -133,7 +133,7 @@ When collaborating with AI agents on 3D assets (Blender scripts, Meshy/Hunyuan o
 
 ---
 
-## 🎨 Obsidian Prism Theme Sync
+## Obsidian Prism Theme Sync
 
 RayLens is **natively synchronized with [Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** *(Optical UI & Motion Suite for Google Antigravity by [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism))* — so whenever you change your visual style in Obsidian Prism, RayLens restyles itself live to match your workspace.
 
@@ -146,7 +146,7 @@ RayLens is **natively synchronized with [Obsidian Prism](https://github.com/RMvd
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Requirements
 - **Node.js 20+** and **npm 10+**
@@ -189,7 +189,7 @@ For full configuration options, environment variables, Fast-Start cache controls
 
 ---
 
-## 🛠️ Compact MCP Tool Surface
+## Compact MCP Tool Surface
 
 RayLens keeps AI context consumption minimal by exposing only **6 compact model-visible tools** (`<= 32 KB` outputs) while routing binary geometry chunks, resized textures, project recents, live heartbeats, and eager pin writes through **9 hidden `visibility: ["app"]` tools** (`< 1 MiB` per call):
 
@@ -203,7 +203,7 @@ RayLens keeps AI context consumption minimal by exposing only **6 compact model-
 | `resolve_pin` | Mark a pin `in_progress`, `fixed`, `approved`, or `wontfix`. Setting `status: "fixed", verify: true` automatically captures `AFTER` and stitches `BEFORE \| AFTER`. |
 
 <details>
-<summary>🔌 <strong>App-Only Tools (Hidden from LLM Context — <code>visibility: ["app"]</code>)</strong></summary>
+<summary><strong>App-Only Tools (Hidden from LLM Context — <code>visibility: ["app"]</code>)</strong></summary>
 
 - `app_fetch_asset_chunk` — Streams binary geometry in `<= 512 KB` base64 chunks.
 - `app_fetch_texture` — Streams resized (`1K` / `2K` / `Native`) PBR maps (with raw pass-through when unresized) and 2D references.
@@ -218,7 +218,7 @@ RayLens keeps AI context consumption minimal by exposing only **6 compact model-
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## Keyboard Shortcuts
 
 | Key | Action |
 | :--- | :--- |
@@ -235,17 +235,17 @@ RayLens keeps AI context consumption minimal by exposing only **6 compact model-
 
 ---
 
-## 🔒 Privacy, Security & Performance Guarantees
+## Privacy, Security & Performance Guarantees
 
 - **Zero External Network Calls:** `packages/viewer/dist/index.html` is **1.35 MiB** (`368 kB` gzip) with **0** `<script src>`, `<link href>`, or external URLs — verified in CI by `npm run bundle:check`.
 - **On-Demand Rendering (0 FPS Idle):** Three.js only renders when orbiting, playing an animation, or running the 650 ms live-sync scan-wave — keeping GPU and battery usage at zero while idle.
 - **100% Local-First:** Models, textures, and `.raylens/` review sessions never leave your machine.
 - **Clean-Room MIT Licensing:** Every dependency is permissively licensed; interoperability with **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** uses strictly clean-room CSS variables, `postMessage`, and read-only JSON parsing (see [NOTICE.md](NOTICE.md)).
-- **Strict Agent Session Hygiene:** `.raylens/pins.md` separates **🔴 TODO — Open Pins** from **🟡 Already Fixed by AI — DO NOT RE-FIX**, preventing AI agents from accidentally re-working resolved items.
+- **Strict Agent Session Hygiene:** `.raylens/pins.md` separates `TODO — Open Pins` from `Already Fixed by AI — DO NOT RE-FIX`, preventing AI agents from accidentally re-working resolved items.
 
 ---
 
-## 🧩 Development & Verification
+## Development & Verification
 
 ```bash
 npm run build           # Build shared, viewer (single-file HTML), and server
@@ -263,7 +263,7 @@ RAYLENS_TEST_ASSETS_DIR=/path/to/your/3d-assets node scripts/verify-local-assets
 
 ---
 
-## 🗺️ Roadmap
+## Roadmap
 
 - [x] Core MCP App (SEP-1865) single-file Three.js WebGL2 viewer (`~1.35 MiB`, strict CSP, 0 FPS idle)
 - [x] 3-Tier Unity `.mat`/`.meta` GUID + project-wide staging texture resolver + `MaskMap` unpacker + Fast-Start Blender `.fbx → .glb` cache
@@ -276,22 +276,20 @@ RAYLENS_TEST_ASSETS_DIR=/path/to/your/3d-assets node scripts/verify-local-assets
 
 ---
 
-## 🌐 Ecosystem, Credits & Author
+## Related Projects & Credits
 
-Built by **[Stanislav Zevatov](https://github.com/zevatov)** as part of a focused suite of local-first open-source developer & AI-agent tools:
+Built by **[Stanislav Zevatov](https://github.com/zevatov)**:
 
 | Project | Role |
 | :--- | :--- |
 | **RayLens** *(this repo)* | Offline pre-import 3D WebGL model viewer, live agent preview & visual QA pinning MCP App |
 | **[UnityGrab](https://github.com/zevatov/unity-grab)** | **Companion Unity 3D & uGUI tool** — in-engine visual pinning, exact UV pixel raycasting & `BEFORE \| AFTER` QA bridge for Unity 2022.3+ / Unity 6 |
-| **[SingAR](https://github.com/zevatov/SingAR)** | Native voice input, dictation & vibe-coding assistant for macOS (local Whisper + Metal) |
-| **[ReTypeR](https://github.com/zevatov/ReTypeR)** | Native macOS smart keyboard layout switcher (`ghbdtn` → `привет`, 100% offline) |
 
-**Theme Ecosystem Partner:**
-- 🎨 **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** by [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism) — Optical UI & Motion Suite for Google Antigravity. RayLens syncs live with Obsidian Prism themes, accents, and corner styles out of the box.
+**Theme Integration:**
+- **[Obsidian Prism](https://github.com/RMvdesi/obsidian-prism)** by [`RMvdesi`](https://github.com/RMvdesi/obsidian-prism) — Optical UI & Motion Suite for Google Antigravity. RayLens syncs live with Obsidian Prism themes, accents, and corner styles out of the box.
 
 <div align="center">
 
-💬 Updates & dev notes: **[t.me/vostr_dev](https://t.me/vostr_dev)** · Released under the **[MIT License](LICENSE)**
+Updates & dev notes: **[t.me/vostr_dev](https://t.me/vostr_dev)** · Released under the **[MIT License](LICENSE)**
 
 </div>

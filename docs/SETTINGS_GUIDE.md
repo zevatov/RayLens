@@ -1,6 +1,6 @@
 <div align="center">
 
-🌐 **English** · **[Русский](SETTINGS_GUIDE.ru.md)** · [← Back to README](../README.md)
+**English** · **[Русский](SETTINGS_GUIDE.ru.md)** · [← Back to README](../README.md)
 
 </div>
 
