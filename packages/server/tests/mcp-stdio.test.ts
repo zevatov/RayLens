@@ -61,7 +61,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
     tempDirs.length = 0;
   });
 
-  it('registers 6 model-visible + 8 app-only tools, serves single-file HTML <10 MiB, and runs full pin lifecycle', async () => {
+  it('registers 6 model-visible + 9 app-only tools, serves single-file HTML <10 MiB, tracks project-scoped recents & liveStatus, and runs full pin lifecycle', async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-mcp-e2e-'));
     const dataDir = path.join(workspace, '.data');
     tempDirs.push(workspace);
@@ -104,7 +104,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
         'open_model',
         'resolve_pin',
       ]);
-      expect(appOnlyTools.length).toBe(8);
+      expect(appOnlyTools.length).toBe(9);
 
       // 2. Check UI Resource MIME & < 10 MiB limit
       const uiRes = await client.readResource({ uri: 'ui://raylens/viewer.html' });
@@ -178,12 +178,38 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
       expect(pinsData.openCount).toBe(1);
       expect(pinsData.pins[0].id).toBe('pin_001');
 
-      // 7. Control view + resolve pin
+      // 7. Control view (including liveStatus) + project-scoped recents + resolve pin
       const ctrlResp = await client.callTool({
         name: 'control_view',
-        arguments: { renderMode: 'clay', explode: 0.4, lightPreset: 'night' },
+        arguments: {
+          renderMode: 'clay',
+          explode: 0.4,
+          lightPreset: 'night',
+          liveStatus: 'Refining hull bevels…',
+        },
       });
       expect(ctrlResp.isError).not.toBe(true);
+
+      const pollResp = await client.callTool({
+        name: 'app_poll_state',
+        arguments: { assetId: openData.manifest.assetId },
+      });
+      const pollData = pollResp.structuredContent as { liveStage?: { status: string; label: string } };
+      expect(pollData.liveStage?.status).toBe('running');
+      expect(pollData.liveStage?.label).toBe('Refining hull bevels…');
+
+      const filesResp = await client.callTool({
+        name: 'app_list_workspace_files',
+        arguments: { sortBy: 'recent_opened' },
+      });
+      const filesData = filesResp.structuredContent as {
+        projectRecentModels: Array<{ name: string; openedBy: string }>;
+        activeModelPath: string;
+      };
+      expect(filesData.projectRecentModels.length).toBeGreaterThanOrEqual(1);
+      expect(filesData.projectRecentModels[0].name).toBe('demo_triangle.glb');
+      expect(filesData.projectRecentModels[0].openedBy).toBe('agent');
+      expect(filesData.activeModelPath).toBe(glbPath);
 
       const resResp = await client.callTool({
         name: 'resolve_pin',

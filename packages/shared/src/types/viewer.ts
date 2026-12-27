@@ -52,7 +52,7 @@ export interface ResolvedTextureAsset {
   byteSize: number;
   originalWidth: number;
   originalHeight: number;
-  source: 'unity_mat' | 'folder_heuristic' | 'embedded';
+  source: 'unity_mat' | 'folder_heuristic' | 'project_index' | 'embedded';
 }
 
 export interface ResolvedMaterialBinding {
@@ -129,6 +129,15 @@ export interface AssetManifest {
   totalPinCount: number;
 }
 
+export type ModelSortOrder =
+  | 'recent_opened'
+  | 'modified'
+  | 'name_asc'
+  | 'name_desc'
+  | 'size_desc'
+  | 'size_asc'
+  | 'pins_desc';
+
 export interface WorkspaceModelEntry {
   absPath: string;
   relPath: string;
@@ -140,6 +149,15 @@ export interface WorkspaceModelEntry {
   hasRefs: boolean;
   lodCount: number;
   openPinCount: number;
+  lastOpenedAt?: number;
+  openedBy?: 'agent' | 'user';
+}
+
+export interface RecentModelEntry extends WorkspaceModelEntry {
+  projectRoot: string;
+  lastOpenedAt: number;
+  openCount: number;
+  openedBy: 'agent' | 'user';
 }
 
 export type PrismPalette = 'obsidian' | 'warm' | 'host';
@@ -154,12 +172,22 @@ export interface PrismThemeProfile {
   revision: number;
   mode: 'dark' | 'light' | 'auto';
   palette: PrismPalette;
+  rawPalette?: string;
   lightPreset: PrismLightPreset;
   accentTone: PrismAccentTone;
+  rawAccentTone?: string;
+  themeId?: string;
   cornerStyle: PrismCornerStyle;
   smokedGlass: boolean;
   performanceMode: PrismPerfMode;
   reducedMotion: boolean;
+}
+
+export interface LiveStageState {
+  status: 'idle' | 'running' | 'synced';
+  label: string;
+  kind?: 'geometry' | 'texture' | 'stage';
+  updatedAt: number;
 }
 
 export type CameraPresetName =
@@ -207,6 +235,7 @@ export interface ViewControlPayload {
   showGrid?: boolean;
   showBounds?: boolean;
   showScaleRef?: boolean;
+  liveStatus?: string | null;
 }
 
 export interface CaptureRequestPayload {
@@ -229,8 +258,12 @@ export interface OpenModelToolOutput {
   theme: PrismThemeProfile;
   pins: PinRecord[];
   recentModels: WorkspaceModelEntry[];
+  projectRecentModels?: RecentModelEntry[];
+  allRecentModels?: RecentModelEntry[];
   workspaceRoot: string;
+  activeProjectRoot?: string;
   initialView?: ViewControlPayload;
+  stageLabel?: string;
 }
 
 export interface PollStateResponse {
@@ -238,6 +271,7 @@ export interface PollStateResponse {
   assetChangeKind?: 'none' | 'geometry' | 'texture';
   changedTextureIds?: string[];
   manifest?: AssetManifest;
+  liveStage?: LiveStageState | null;
   themeRevision: number;
   theme?: PrismThemeProfile;
   commands: ViewportCommand[];

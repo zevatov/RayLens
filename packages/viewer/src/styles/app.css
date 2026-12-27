@@ -376,6 +376,98 @@ body {
   pointer-events: none;
 }
 
+/* ── Meshy-Style Live Sync Stage Pill ─────────────────────────────────── */
+@keyframes rl-live-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.45;
+  }
+}
+
+.rl-live-pill {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 38;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  border-color: var(--rl-accent-border);
+  max-width: min(360px, calc(100% - 32px));
+}
+
+.rl-live-pill.synced {
+  border-color: color-mix(in srgb, var(--rl-success) 48%, transparent);
+}
+
+.rl-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--rl-accent);
+  box-shadow: 0 0 8px var(--rl-accent);
+  animation: rl-live-pulse 1.2s ease-in-out infinite;
+}
+
+.rl-live-pill.synced .rl-live-dot {
+  background: var(--rl-success);
+  box-shadow: 0 0 8px var(--rl-success);
+  animation: none;
+}
+
+html[data-motion="reduced"] .rl-live-dot {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rl-live-dot {
+    animation: none;
+  }
+}
+
+.rl-pill-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  border: 1px solid var(--rl-border-2);
+  color: var(--rl-text-2);
+  background: rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+}
+
+.rl-pill-tag.live {
+  border-color: color-mix(in srgb, var(--rl-success) 55%, transparent);
+  background: color-mix(in srgb, var(--rl-success) 16%, transparent);
+  color: var(--rl-success);
+}
+
+.rl-pill-tag.agent {
+  border-color: var(--rl-accent-border);
+  background: var(--rl-accent-soft);
+  color: var(--rl-accent);
+}
+
+.rl-pill-tag.warn {
+  border-color: color-mix(in srgb, var(--rl-warning) 55%, transparent);
+  background: color-mix(in srgb, var(--rl-warning) 16%, transparent);
+  color: var(--rl-warning);
+}
+
 /* ── 3D Axis Gizmo ────────────────────────────────────────────────────── */
 .rl-gizmo {
   position: absolute;

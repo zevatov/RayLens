@@ -36,32 +36,53 @@ export function createDefaultThemeProfile(revision = 0): PrismThemeProfile {
   };
 }
 
+/**
+ * Forward- and backward-compatible Obsidian Prism config parser (clean-room MIT).
+ * Unknown future palettes/accents gracefully fall back to 'host'/'follow' so live
+ * Layer 1 (SEP-1865) + Layer 2 (theme-change CSS vars) style RayLens automatically.
+ */
 export function parsePrismConfigJson(raw: string, revision: number): PrismThemeProfile {
   try {
     const cfg = JSON.parse(raw) as Record<string, unknown>;
-    const paletteRaw = String(cfg.palette ?? 'obsidian').toLowerCase() as PrismPalette;
-    const palette: PrismPalette = VALID_PALETTES.has(paletteRaw) ? paletteRaw : 'obsidian';
+    const rawPaletteStr = typeof cfg.palette === 'string' ? cfg.palette.trim().toLowerCase() : 'obsidian';
+    // Backward alias ('claude' -> 'warm'); unknown future palettes fall back to 'host' (inherit live CSS vars!)
+    const normalizedPalette = rawPaletteStr === 'claude' ? 'warm' : rawPaletteStr;
+    const palette: PrismPalette = VALID_PALETTES.has(normalizedPalette as PrismPalette)
+      ? (normalizedPalette as PrismPalette)
+      : 'host';
 
-    const overrideRaw = String(cfg.themeOverride ?? 'auto').toLowerCase();
+    const overrideRaw = String(cfg.themeOverride ?? cfg.theme ?? 'auto').toLowerCase();
     const mode: 'dark' | 'light' | 'auto' =
       overrideRaw === 'dark' || overrideRaw === 'light' ? overrideRaw : 'auto';
 
-    const lpRaw = String(cfg.lightPreset ?? 'crystal').toLowerCase() as PrismLightPreset;
-    const lightPreset: PrismLightPreset = VALID_LIGHT_PRESETS.has(lpRaw) ? lpRaw : 'crystal';
+    const lpRaw = String(cfg.lightPreset ?? 'crystal').toLowerCase();
+    const lightPreset: PrismLightPreset = VALID_LIGHT_PRESETS.has(lpRaw as PrismLightPreset)
+      ? (lpRaw as PrismLightPreset)
+      : 'crystal';
 
-    const accentRaw = String(cfg.accentTone ?? 'follow').toLowerCase() as PrismAccentTone;
-    const accentTone: PrismAccentTone = VALID_ACCENTS.has(accentRaw) ? accentRaw : 'follow';
+    const rawAccentStr = typeof cfg.accentTone === 'string'
+      ? cfg.accentTone.trim().toLowerCase()
+      : typeof cfg.accent === 'string'
+        ? cfg.accent.trim().toLowerCase()
+        : 'follow';
+    const accentTone: PrismAccentTone = VALID_ACCENTS.has(rawAccentStr as PrismAccentTone)
+      ? (rawAccentStr as PrismAccentTone)
+      : 'follow';
 
-    const cornerRaw = String(cfg.cornerStyle ?? 'balanced').toLowerCase() as PrismCornerStyle;
-    const cornerStyle: PrismCornerStyle = VALID_CORNERS.has(cornerRaw) ? cornerRaw : 'balanced';
+    const cornerRaw = String(cfg.cornerStyle ?? cfg.corners ?? 'balanced').toLowerCase();
+    const cornerStyle: PrismCornerStyle = VALID_CORNERS.has(cornerRaw as PrismCornerStyle)
+      ? (cornerRaw as PrismCornerStyle)
+      : 'balanced';
 
-    const perfRaw = String(cfg.performanceMode ?? 'balanced').toLowerCase() as PrismPerfMode;
-    const performanceMode: PrismPerfMode = VALID_PERF.has(perfRaw) ? perfRaw : 'balanced';
+    const perfRaw = String(cfg.performanceMode ?? 'balanced').toLowerCase();
+    const performanceMode: PrismPerfMode = VALID_PERF.has(perfRaw as PrismPerfMode)
+      ? (perfRaw as PrismPerfMode)
+      : 'balanced';
 
     const motionLevel = String(cfg.motionLevel ?? 'standard').toLowerCase();
     const reducedMotion = motionLevel === 'off' || motionLevel === 'reduced';
-    const customCss = String(cfg.customCss ?? 'off').toLowerCase();
-    const smokedGlass = palette !== 'host' || customCss === 'on';
+    const smokedGlass = palette !== 'host';
+    const themeId = typeof cfg.themeId === 'string' ? cfg.themeId : undefined;
 
     return {
       detected: true,
@@ -69,8 +90,11 @@ export function parsePrismConfigJson(raw: string, revision: number): PrismThemeP
       revision,
       mode,
       palette,
+      rawPalette: rawPaletteStr,
       lightPreset,
       accentTone,
+      rawAccentTone: rawAccentStr,
+      themeId,
       cornerStyle,
       smokedGlass,
       performanceMode,

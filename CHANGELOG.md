@@ -4,6 +4,20 @@ All notable changes to **RayLens** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] — 2026-12-27
+
+### Fixed
+- **Strict Antigravity CSP Embedded GLB Textures (`ImageBitmapLoader` `fetch(blob:)` block):** Registered a CSP-safe `GLTFLoader` plugin (`RAYLENS_CSP_SAFE_IMAGE_LOADER`) that decodes embedded textures via `HTMLImageElement` (`TextureLoader`) instead of `fetch(blob:)`, fixing grey/untextured `.glb` models and empty `Maps` drawers inside Antigravity iframes.
+- **Staging & Cross-Folder Texture Resolution (Tier-3 Project Index):** Added a fast cached project-wide `.mat`/`.meta` GUID + PBR texture index and working suffix stripping (`_wn`, `_fixed`, `_textured`, `_rigged`, `_mixamo`, `_class_a`, etc.), automatically resolving textures for models exported into staging folders (e.g., `_work/...`) or separate rig folders.
+- **FBX Async Embedded Texture Decode & Unbound Maps Visibility:** Awaited embedded `FBXLoader` image decoding before cataloging `Maps`, kept all resolved manifest textures visible in `TextureInspector` with `Bound` / `Unbound` badges + 1-click **Apply** binding, replaced silent `catch {}` with surfaced warnings, avoided stripping embedded FBX textures when not all slots are externally bound, and passed unresized PNG/JPEG/WebP textures straight from disk without re-encoding bloat.
+- **Persistent Plugin Data Directory:** Fixed `plugin/mcp_config.json` to use `--data-dir=${PLUGIN_DATA}` instead of `${DATA_DIR}` so `recent.json` and the GLB cache persist reliably across restarts.
+
+### Added
+- **Project-Scoped Recents & Smart File Picker Sorting:** Upgraded `recent.json` to track project root, timestamps, open counts, and `Agent` vs `User` attribution; redesigned `FilePickerModal` with `Recent (Project)` / `Project` / `All Recents` tabs, 7 sort modes (`Recently Opened`, `Recently Modified`, `Name A→Z / Z→A`, `Size`, `Most Open Pins`), format/attribute filter chips, and a live `LIVE` badge.
+- **Meshy 3D IDE-Style Live Update Animation & Always-Live Agent Streaming:** Added `LiveSyncEffect.ts` (zero-idle-cost 650 ms GPU holographic scan-wave + Fresnel rim pulse on live geometry/texture reloads), floating Live Sync activity pill (`open_model({ stageLabel })`, `control_view({ liveStatus })`, and `.raylens/live_stage.json`), upgraded `AssetFileWatcher` to detect newly created textures and `.mat` files, added zero-dependency Python helper `scripts/raylens_live.py`, and strengthened `plugin/rules/AGENTS.md`.
+- **Forward-Compatible Obsidian Prism Sync & Pure Antigravity Fallback:** Removed leftover purple fallback tokens in `:root` so `palette: "host"` renders 100% pure native Antigravity styling when Obsidian Prism is absent; added live CSS variable bridging for future unknown Obsidian Prism palettes/accents + an in-drawer **UI Theme** override selector (`Auto`, `Antigravity`, `Obsidian`, `Warm`, `Crystal`, `Alabaster`).
+- **Redesigned Watertight Default Demo Model (`Optical Calibration Unit MK-II`):** Replaced the old Demo Probe with a closed-manifold industrial optical LiDAR calibration unit (machined chamfered pedestal, 3 beveled articulated stabilizer legs, closed solid LiDAR gimbal passing `Backface` with 0 holes, `1024×1024` Sobel Normal map + real unpacked Unity `MaskMap` + uniform UVs + paused-by-default `Gimbal_Scan` clip).
+
 ## [0.1.0] — 2026-04-14
 
 ### Added

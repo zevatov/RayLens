@@ -1,7 +1,7 @@
 {
   "name": "raylens",
   "displayName": "RayLens",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lightweight local-first 3D WebGL model viewer and visual QA pinning tool (GLB/GLTF/FBX/OBJ/STL) with Unity URP lighting, MaskMap channel unpacking, BVH 3D sphere brushes, exact UV pixel passports, BEFORE|AFTER verification, and native Obsidian Prism theming.",
   "logo": "assets/logo.svg",
   "author": {

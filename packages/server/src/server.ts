@@ -7,6 +7,8 @@ import type {
   ChannelMode,
   LightPreset,
   LoaderStrategy,
+  ModelFormat,
+  ModelSortOrder,
   PinMode,
   PinRecord,
   PinStatus,
@@ -153,6 +155,8 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         path: z.string().optional().describe('Path to 3D file (.glb/.gltf/.fbx/.obj/.stl). Optional; {} opens recent/workspace picker.'),
         preserveCameraView: z.boolean().optional().describe('Keep current camera pose when reloading the same model (default: true on same file).'),
         referenceImage: z.string().optional().describe('Optional path to a 2D concept/reference image to display alongside the 3D model.'),
+        texturesDir: z.string().optional().describe('Optional folder containing external PBR textures or Unity .mat files for this model.'),
+        stageLabel: z.string().optional().describe('Optional live stage label shown in the viewport during iterative edits (e.g. "Stage 2/3 · Bevels refined").'),
         renderMode: z.enum(['lit', 'clay', 'matcap', 'unlit', 'uv_checker', 'backface', 'xray']).optional(),
         lightPreset: z.enum(['unity_urp', 'sunset', 'night', 'studio', 'overcast']).optional(),
         focusPinId: z.string().optional().describe('Optional pin ID (e.g. pin_001) to fly the camera to immediately.'),
@@ -174,8 +178,11 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         path: args.path,
         preserveCameraView: args.preserveCameraView,
         referenceImage: args.referenceImage,
+        texturesDir: args.texturesDir,
+        stageLabel: args.stageLabel,
         loaderMode: args.loaderMode as LoaderStrategy | undefined,
         initialView,
+        openedBy: 'agent',
       });
 
       if (!output.manifest) {
@@ -345,6 +352,11 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         showGrid: z.boolean().optional(),
         showBounds: z.boolean().optional(),
         showScaleRef: z.boolean().optional(),
+        liveStatus: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Optional live activity badge shown on the viewport while editing (pass null or "" to clear).'),
       },
       _meta: VIEW_UPDATE_META,
     },
@@ -356,6 +368,13 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         channel: args.channel as ChannelMode | undefined,
         lightPreset: args.lightPreset as LightPreset | undefined,
       };
+      if (args.liveStatus !== undefined) {
+        if (!args.liveStatus) {
+          state.setLiveStage('idle', '');
+        } else {
+          state.setLiveStage('running', args.liveStatus, 'stage');
+        }
+      }
       const cmd = state.enqueueCommand('control_view', payload);
       return {
         content: [{ type: 'text', text: JSON.stringify({ ok: true, commandId: cmd.id, applied: payload }) }],
@@ -765,22 +784,65 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
   server.registerTool(
     'app_list_workspace_files',
     {
-      description: 'App-only: list workspace 3D files for the built-in viewer file picker.',
+      description: 'App-only: list project-scoped recent & workspace 3D files with sorting for the viewer file picker.',
       inputSchema: {
         directory: z.string().optional(),
         query: z.string().optional(),
         limit: z.number().int().min(1).max(200).optional(),
+        sortBy: z
+          .enum(['recent_opened', 'modified', 'name_asc', 'name_desc', 'size_desc', 'size_asc', 'pins_desc'])
+          .optional(),
+        format: z.enum(['glb', 'gltf', 'fbx', 'obj', 'stl']).optional(),
       },
       _meta: APP_ONLY_META,
     },
     async (args) => {
-      const models = state.listWorkspaceModels(args);
+      const activeProjectRoot = args.directory || state.getActiveProjectRoot();
+      const models = state.listWorkspaceModels({
+        directory: activeProjectRoot,
+        query: args.query,
+        limit: args.limit ?? 120,
+        sortBy: args.sortBy as ModelSortOrder | undefined,
+        format: args.format as ModelFormat | undefined,
+      });
+      const projectRecentModels = state.getRecentModels({ projectRoot: activeProjectRoot, limit: 40 });
+      const allRecentModels = state.getRecentModels({ limit: 50 });
       return {
         content: [{ type: 'text', text: 'ok' }],
         structuredContent: {
           models,
+          projectRecentModels,
+          allRecentModels,
           workspaceRoot: state.workspaceRoot,
+          activeProjectRoot,
+          activeModelPath: state.getActiveModelPath() ?? '',
         } as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  // 9. app_open_model (UI-initiated open, preserves agent-vs-user recents attribution)
+  server.registerTool(
+    'app_open_model',
+    {
+      description: 'App-only: open a 3D model selected directly by the user in the RayLens File Picker.',
+      inputSchema: {
+        path: z.string(),
+        preserveCameraView: z.boolean().optional(),
+        loaderMode: z.enum(['auto', 'glb_cache', 'direct_fbx']).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      const output = await state.openModel({
+        path: args.path,
+        preserveCameraView: args.preserveCameraView,
+        loaderMode: args.loaderMode as LoaderStrategy | undefined,
+        openedBy: 'user',
+      });
+      return {
+        content: [{ type: 'text', text: 'ok' }],
+        structuredContent: output as unknown as Record<string, unknown>,
       };
     }
   );

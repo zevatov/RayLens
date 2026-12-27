@@ -5,6 +5,7 @@ import type {
   CameraPosePassport,
   CameraPresetName,
   PinRecord,
+  ResolvedMaterialBinding,
   TextureQualityTier,
   ViewControlPayload,
 } from '@raylens/shared';
@@ -13,6 +14,7 @@ import { AnimationRig, type AnimationStateSnapshot } from './AnimationRig.js';
 import { BvhPicker, type SurfacePickHit } from './BvhPicker.js';
 import { ExplodeController, type OutlinerPartItem } from './ExplodeController.js';
 import { LightingRig, type LightingSettings } from './LightingRig.js';
+import { LiveSyncEffect } from './LiveSyncEffect.js';
 import {
   decodeUnityMaskMap,
   ModelLoader,
@@ -114,6 +116,7 @@ export class SceneManager {
   public readonly picker: BvhPicker;
   public readonly explode: ExplodeController;
   public readonly animRig: AnimationRig;
+  public readonly liveSync: LiveSyncEffect;
 
   private container: HTMLElement;
   private bundle: LoadedModelBundle | null = null;
@@ -184,6 +187,7 @@ export class SceneManager {
     this.picker = new BvhPicker(this.scene);
     this.explode = new ExplodeController(this.scene);
     this.animRig = new AnimationRig(this.scene);
+    this.liveSync = new LiveSyncEffect(this.scene);
 
     this.scaleSilhouette = createHumanScaleSilhouette();
     this.scene.add(this.scaleSilhouette);
@@ -255,6 +259,12 @@ export class SceneManager {
           this.lastAnimEmitMs = now;
           this.onFrameCallback?.(this.animRig.getState());
         }
+      }
+
+      if (this.liveSync.isActive()) {
+        const stillActive = this.liveSync.update(now);
+        this.dirty = true;
+        if (stillActive) keepRunning = true;
       }
 
       if (this.dirty) {
@@ -437,6 +447,7 @@ export class SceneManager {
 
     if (this.bundle) {
       this.shaders.applyToModel(this.bundle.root);
+      this.triggerLiveSyncEffect('texture');
     }
     this.markDirty();
     return this.bundle ? [...this.bundle.inspectorTextures] : [];
@@ -761,8 +772,36 @@ export class SceneManager {
     return out;
   }
 
+  /** Triggers the Meshy-style holographic scan-wave sweep on live geometry or texture updates */
+  public triggerLiveSyncEffect(kind: 'geometry' | 'texture' = 'geometry'): void {
+    if (!this.bundle) return;
+    const accent =
+      typeof document !== 'undefined'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--rl-accent').trim()
+        : '#669df6';
+    if (this.liveSync.trigger(this.bundle.root, this.bundle.bounds, kind, accent)) {
+      this.markDirty();
+    }
+  }
+
+  /** Manually bind a resolved material texture set onto the loaded model from the Maps inspector */
+  public async applyManualMaterialBinding(
+    binding: ResolvedMaterialBinding,
+    manifest: AssetManifest,
+    bridge: McpAppBridge,
+    tier: TextureQualityTier
+  ): Promise<InspectorTextureEntry[]> {
+    if (!this.bundle) return [];
+    await this.loader.applyBindingToBundle(this.bundle, binding, manifest, bridge, tier);
+    this.shaders.bindModel(this.bundle.root);
+    this.triggerLiveSyncEffect('texture');
+    this.markShadowDirty();
+    return [...this.bundle.inspectorTextures];
+  }
+
   private disposeCurrentModel(): void {
     if (!this.bundle) return;
+    this.liveSync.clear();
     this.animRig.dispose();
     this.explode.dispose();
     this.bundle.root.removeFromParent();
@@ -787,6 +826,7 @@ export class SceneManager {
     this.disposeCurrentModel();
     this.loader.releaseBlobUrls();
     this.shaders.dispose();
+    this.liveSync.dispose();
     this.picker.dispose();
     this.lighting.dispose();
     this.controls.dispose();

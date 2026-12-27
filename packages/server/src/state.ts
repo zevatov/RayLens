@@ -5,13 +5,16 @@ import path from 'node:path';
 import type {
   AssetManifest,
   CaptureRequestPayload,
+  LiveStageState,
   LoaderStrategy,
   ModelFormat,
+  ModelSortOrder,
   OpenModelToolOutput,
   PinRecord,
   PinStatus,
   PollStateResponse,
   PrismThemeProfile,
+  RecentModelEntry,
   ResolvedReferenceAsset,
   ResolvedTextureAsset,
   TextureQualityTier,
@@ -25,10 +28,18 @@ import { AssetFileWatcher } from './file-watcher.js';
 import { loadResizedTextureBuffer } from './image-composer.js';
 import { PinStore } from './pin-store.js';
 import { PrismThemeSync } from './prism-theme-sync.js';
-import { resolveAssetCompanionFiles } from './texture-resolver.js';
+import { clearProjectTextureIndexCache, resolveAssetCompanionFiles } from './texture-resolver.js';
 import { detectProjectRoot, scanWorkspaceModels } from './workspace-scanner.js';
 
 const MODEL_EXTS = new Set(['.glb', '.gltf', '.fbx', '.obj', '.stl']);
+
+interface StoredRecentRecord {
+  absPath: string;
+  projectRoot: string;
+  lastOpenedAt: number;
+  openCount: number;
+  openedBy: 'agent' | 'user';
+}
 
 interface LoadedAssetContext {
   manifest: AssetManifest;
@@ -38,6 +49,9 @@ interface LoadedAssetContext {
   texturesById: Map<string, ResolvedTextureAsset>;
   referencesById: Map<string, ResolvedReferenceAsset>;
   watchedMatPaths: string[];
+  watchedTextureDirs: string[];
+  texturesDirOverride?: string;
+  stripExternalImages: boolean;
   pinStore: PinStore;
 }
 
@@ -68,8 +82,9 @@ export class RayLensServerState {
   private readonly commands: ViewportCommand[] = [];
   private readonly pendingCaptures = new Map<string, PendingCaptureWaiter>();
   private readonly textureCache = new Map<string, CachedTexturePayload>();
-  private recentPaths: string[] = [];
+  private recentRecords: StoredRecentRecord[] = [];
   private readonly recentJsonPath: string;
+  private liveStage: LiveStageState | null = null;
 
   constructor(options: { dataDir?: string; workspaceRoot?: string; prismConfigPath?: string } = {}) {
     this.dataDir = path.resolve(
@@ -84,20 +99,67 @@ export class RayLensServerState {
 
     this.loadRecent();
 
+    this.fileWatcher.setOnLiveStage((stage) => {
+      this.liveStage = stage;
+    });
+
     this.fileWatcher.setOnChange((ev) => {
       if (!this.active) return;
-      this.active.manifest.revision = ev.revision;
+      const cur = this.active;
+      cur.manifest.revision = ev.revision;
+
       // Clear cached resized textures on texture edits
       for (const texId of ev.changedTextureIds) {
         for (const key of Array.from(this.textureCache.keys())) {
           if (key.startsWith(`${texId}@`)) this.textureCache.delete(key);
         }
       }
+
+      // If new companion textures or .mat files appeared/changed, re-resolve immediately!
+      if (ev.needsCompanionRescan) {
+        clearProjectTextureIndexCache();
+        try {
+          const companions = resolveAssetCompanionFiles(
+            cur.manifest.absPath,
+            cur.manifest.projectRoot,
+            { texturesDir: cur.texturesDirOverride }
+          );
+          cur.manifest.materials = companions.materials;
+          cur.manifest.textures = companions.textures;
+          cur.manifest.references = companions.references;
+          cur.manifest.lods = companions.lods;
+          cur.texturesById.clear();
+          for (const t of companions.textures) cur.texturesById.set(t.id, t);
+          cur.referencesById.clear();
+          for (const r of companions.references) cur.referencesById.set(r.id, r);
+          cur.watchedMatPaths = companions.watchedMatPaths;
+          cur.watchedTextureDirs = companions.watchedTextureDirs;
+          cur.stripExternalImages = this.shouldStripFbxImages(companions);
+        } catch {
+          // keep previous companion state if transient FS race
+        }
+      }
+
+      // Update live stage banner so user sees instant feedback
+      const changedNames = ev.changedTextureIds
+        .map((id) => cur.texturesById.get(id)?.slot)
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+      this.liveStage = {
+        status: 'synced',
+        label:
+          ev.kind === 'texture' && changedNames.length > 0
+            ? `Textures synced (${Array.from(new Set(changedNames)).join(', ')})`
+            : ev.needsCompanionRescan
+              ? 'Materials & textures updated'
+              : 'Geometry synced from disk',
+        kind: ev.kind,
+        updatedAt: Date.now(),
+      };
+
       // If geometry changed on disk, re-prepare FBX cache in background so next chunk pull gets updated mesh
-      if (ev.kind === 'geometry' && this.active.manifest.format === 'fbx') {
-        const cur = this.active;
+      if (ev.kind === 'geometry' && cur.manifest.format === 'fbx') {
         void this.fbxCache
-          .prepareFbx(cur.manifest.absPath, cur.manifest.loaderMode, cur.manifest.textures.length > 0)
+          .prepareFbx(cur.manifest.absPath, cur.manifest.loaderMode, cur.stripExternalImages)
           .then((prep) => {
             if (this.active !== cur) return;
             cur.loadPath = prep.loadPath;
@@ -117,6 +179,18 @@ export class RayLensServerState {
     });
   }
 
+  private shouldStripFbxImages(companions: {
+    textures: ResolvedTextureAsset[];
+    materials: Array<{ textures: Partial<Record<string, string>> }>;
+    embeddedMaterialNames: string[];
+  }): boolean {
+    if (companions.textures.length === 0) return false;
+    const texturedMats = companions.materials.filter((m) => Object.keys(m.textures).length > 0).length;
+    if (companions.embeddedMaterialNames.length <= 1) return texturedMats >= 1;
+    // Only strip embedded images if we resolved textured bindings covering all embedded material slots
+    return texturedMats >= companions.embeddedMaterialNames.length;
+  }
+
   public dispose(): void {
     this.fileWatcher.stop();
     this.prismSync.dispose();
@@ -125,6 +199,14 @@ export class RayLensServerState {
       waiter.reject(new Error('Server shutting down'));
     }
     this.pendingCaptures.clear();
+  }
+
+  public getActiveProjectRoot(): string {
+    return this.active?.manifest.projectRoot || detectProjectRoot(this.workspaceRoot);
+  }
+
+  public getActiveModelPath(): string | undefined {
+    return this.active?.manifest.absPath;
   }
 
   public getActivePinStore(forModelPath?: string): PinStore {
@@ -143,6 +225,18 @@ export class RayLensServerState {
   public getThemeProfile(): PrismThemeProfile {
     this.prismSync.reload();
     return this.prismSync.getProfile();
+  }
+
+  public setLiveStage(status: LiveStageState['status'], label: string, kind: LiveStageState['kind'] = 'stage'): void {
+    if (status === 'idle' || !label.trim()) {
+      this.liveStage = { status: 'idle', label: '', kind, updatedAt: Date.now() };
+      return;
+    }
+    this.liveStage = { status, label: label.trim(), kind, updatedAt: Date.now() };
+  }
+
+  public getLiveStage(): LiveStageState | null {
+    return this.liveStage ? { ...this.liveStage } : null;
   }
 
   public enqueueCommand(
@@ -178,23 +272,172 @@ export class RayLensServerState {
     return null;
   }
 
-  public listWorkspaceModels(options: { directory?: string; query?: string; limit?: number } = {}): WorkspaceModelEntry[] {
+  private sortModelEntries<T extends WorkspaceModelEntry>(entries: T[], sortBy?: ModelSortOrder): T[] {
+    const out = [...entries];
+    switch (sortBy) {
+      case 'recent_opened':
+        out.sort((a, b) => {
+          const la = a.lastOpenedAt ?? 0;
+          const lb = b.lastOpenedAt ?? 0;
+          if (la !== lb) return lb - la;
+          return b.mtimeMs - a.mtimeMs;
+        });
+        break;
+      case 'name_asc':
+        out.sort((a, b) => a.name.localeCompare(b.name));
+        break;
+      case 'name_desc':
+        out.sort((a, b) => b.name.localeCompare(a.name));
+        break;
+      case 'size_desc':
+        out.sort((a, b) => b.byteSize - a.byteSize);
+        break;
+      case 'size_asc':
+        out.sort((a, b) => a.byteSize - b.byteSize);
+        break;
+      case 'pins_desc':
+        out.sort((a, b) => {
+          if (a.openPinCount !== b.openPinCount) return b.openPinCount - a.openPinCount;
+          return (b.lastOpenedAt ?? b.mtimeMs) - (a.lastOpenedAt ?? a.mtimeMs);
+        });
+        break;
+      case 'modified':
+      default:
+        out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        break;
+    }
+    return out;
+  }
+
+  private buildOpenPinLookup(projectRoot: string): Map<string, number> {
+    const openPinsByPath = new Map<string, number>();
+    try {
+      const store = new PinStore(projectRoot);
+      const { matched } = store.listPins({ status: 'open' });
+      for (const p of matched) {
+        const k = (p.modelPath || '').toLowerCase();
+        if (k) openPinsByPath.set(k, (openPinsByPath.get(k) ?? 0) + 1);
+        const n = (p.modelName || '').toLowerCase();
+        if (n) openPinsByPath.set(n, (openPinsByPath.get(n) ?? 0) + 1);
+      }
+    } catch {
+      // ignore
+    }
+    return openPinsByPath;
+  }
+
+  public getRecentModels(options: { projectRoot?: string; limit?: number } = {}): RecentModelEntry[] {
+    const targetProject = options.projectRoot ? path.resolve(options.projectRoot) : null;
+    const limit = Math.max(1, Math.min(options.limit ?? 40, 100));
+    const pinLookupCache = new Map<string, Map<string, number>>();
+    const out: RecentModelEntry[] = [];
+
+    for (const rec of this.recentRecords) {
+      if (targetProject) {
+        const recProj = path.resolve(rec.projectRoot);
+        const insideProject =
+          recProj === targetProject ||
+          rec.absPath === targetProject ||
+          rec.absPath.startsWith(`${targetProject}${path.sep}`);
+        if (!insideProject) continue;
+      }
+      if (!fs.existsSync(rec.absPath)) continue;
+
+      try {
+        const st = fs.statSync(rec.absPath);
+        if (!st.isFile()) continue;
+        const ext = path.extname(rec.absPath).toLowerCase();
+        if (!MODEL_EXTS.has(ext)) continue;
+
+        const projRoot = path.resolve(rec.projectRoot || detectProjectRoot(rec.absPath));
+        let pinMap = pinLookupCache.get(projRoot);
+        if (!pinMap) {
+          pinMap = this.buildOpenPinLookup(projRoot);
+          pinLookupCache.set(projRoot, pinMap);
+        }
+        const relPath = path.relative(projRoot, rec.absPath).split(path.sep).join('/');
+        const name = path.basename(rec.absPath);
+        const openPinCount =
+          pinMap.get(relPath.toLowerCase()) ??
+          pinMap.get(rec.absPath.toLowerCase()) ??
+          pinMap.get(name.toLowerCase()) ??
+          0;
+        const dir = path.dirname(rec.absPath);
+        const parentDir = path.dirname(dir);
+        const hasTextures =
+          fs.existsSync(path.join(dir, 'Textures')) ||
+          fs.existsSync(path.join(parentDir, 'Textures')) ||
+          fs.readdirSync(dir).some((f) => /\.(?:png|jpg|jpeg|webp|tga)$/i.test(f));
+
+        out.push({
+          absPath: rec.absPath,
+          relPath,
+          name,
+          format: ext.slice(1) as ModelFormat,
+          byteSize: st.size,
+          mtimeMs: st.mtimeMs,
+          hasTextures,
+          hasRefs: fs.existsSync(path.join(dir, 'Refs')) || fs.existsSync(path.join(parentDir, 'Refs')),
+          lodCount: fs.existsSync(path.join(dir, 'LODs')) ? 1 : 0,
+          openPinCount,
+          projectRoot: projRoot,
+          lastOpenedAt: rec.lastOpenedAt,
+          openCount: rec.openCount,
+          openedBy: rec.openedBy,
+        });
+        if (out.length >= limit) break;
+      } catch {
+        // skip inaccessible recent entry
+      }
+    }
+    return out;
+  }
+
+  public listWorkspaceModels(options: {
+    directory?: string;
+    query?: string;
+    limit?: number;
+    sortBy?: ModelSortOrder;
+    format?: ModelFormat;
+  } = {}): WorkspaceModelEntry[] {
     const dir = options.directory
       ? path.isAbsolute(options.directory)
         ? options.directory
         : path.resolve(this.workspaceRoot, options.directory)
-      : this.active?.manifest.projectRoot || this.workspaceRoot;
-    return scanWorkspaceModels(dir, { query: options.query, limit: options.limit });
+      : this.getActiveProjectRoot();
+    let models = scanWorkspaceModels(dir, { query: options.query, limit: options.limit ?? 120 });
+
+    const recByPath = new Map<string, StoredRecentRecord>();
+    for (const r of this.recentRecords) recByPath.set(path.resolve(r.absPath), r);
+
+    models = models.map((m) => {
+      const rec = recByPath.get(path.resolve(m.absPath));
+      return rec
+        ? { ...m, lastOpenedAt: rec.lastOpenedAt, openedBy: rec.openedBy }
+        : m;
+    });
+
+    if (options.format) {
+      models = models.filter((m) => m.format === options.format);
+    }
+    if (options.sortBy) {
+      models = this.sortModelEntries(models, options.sortBy);
+    }
+    return models.slice(0, options.limit ?? 100);
   }
 
   public async openModel(args: {
     path?: string;
     preserveCameraView?: boolean;
     referenceImage?: string;
+    texturesDir?: string;
+    stageLabel?: string;
     loaderMode?: LoaderStrategy;
     initialView?: ViewControlPayload;
+    openedBy?: 'agent' | 'user';
   } = {}): Promise<OpenModelToolOutput> {
     const theme = this.getThemeProfile();
+    const openedBy = args.openedBy ?? 'agent';
     let targetAbs: string | null = null;
 
     if (args.path) {
@@ -205,23 +448,28 @@ export class RayLensServerState {
     } else if (this.active && fs.existsSync(this.active.manifest.absPath)) {
       targetAbs = this.active.manifest.absPath;
     } else {
-      // Try last recent model that still exists
-      for (const rp of this.recentPaths) {
-        if (fs.existsSync(rp)) {
-          targetAbs = rp;
+      for (const rec of this.recentRecords) {
+        if (fs.existsSync(rec.absPath)) {
+          targetAbs = rec.absPath;
           break;
         }
       }
     }
 
     if (!targetAbs) {
-      const recentModels = this.listWorkspaceModels({ limit: 30 });
+      const activeProjectRoot = this.getActiveProjectRoot();
+      const recentModels = this.listWorkspaceModels({ directory: activeProjectRoot, limit: 60 });
+      const projectRecentModels = this.getRecentModels({ projectRoot: activeProjectRoot, limit: 30 });
+      const allRecentModels = this.getRecentModels({ limit: 40 });
       return {
         manifest: null,
         theme,
         pins: this.defaultPinStore.listPins({ status: 'all' }).matched,
         recentModels,
+        projectRecentModels,
+        allRecentModels,
         workspaceRoot: this.workspaceRoot,
+        activeProjectRoot,
         initialView: args.initialView,
       };
     }
@@ -235,9 +483,24 @@ export class RayLensServerState {
     const projectRoot = detectProjectRoot(targetAbs);
     const relPath = path.relative(projectRoot, targetAbs).split(path.sep).join('/');
     const pinStore = new PinStore(projectRoot);
-    const companions = resolveAssetCompanionFiles(targetAbs, projectRoot);
 
-    // Optional explicit reference image override
+    let resolvedTexturesDir: string | undefined;
+    if (args.texturesDir) {
+      const cand = path.isAbsolute(args.texturesDir)
+        ? args.texturesDir
+        : path.resolve(projectRoot, args.texturesDir);
+      if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+        resolvedTexturesDir = cand;
+      }
+    }
+
+    // Refresh project-wide Tier-3 texture index on explicit openModel so newly created maps/materials are always visible
+    clearProjectTextureIndexCache();
+
+    const companions = resolveAssetCompanionFiles(targetAbs, projectRoot, {
+      texturesDir: resolvedTexturesDir,
+    });
+
     if (args.referenceImage) {
       const refAbs = path.isAbsolute(args.referenceImage)
         ? args.referenceImage
@@ -264,13 +527,10 @@ export class RayLensServerState {
     let convertedFromFbx = false;
     let conversionStatus: AssetManifest['conversionStatus'] = 'direct';
     let conversionMessage: string | undefined;
+    const stripExternalImages = this.shouldStripFbxImages(companions);
 
     if (ext === 'fbx') {
-      const prep = await this.fbxCache.prepareFbx(
-        targetAbs,
-        loaderMode,
-        companions.textures.length > 0
-      );
+      const prep = await this.fbxCache.prepareFbx(targetAbs, loaderMode, stripExternalImages);
       loadPath = prep.loadPath;
       loadFormat = prep.loadFormat;
       convertedFromFbx = prep.convertedFromFbx;
@@ -281,14 +541,12 @@ export class RayLensServerState {
     const loadByteSize = fs.existsSync(loadPath) ? fs.statSync(loadPath).size : stat.size;
     const stats = await inspectAssetStats(targetAbs, ext, loadPath, loadFormat);
 
-    // Pick smart Fast-Start default texture tier:
-    // If asset has >= 3 large (>4MB) textures (e.g. 4K packs), default to 2K Fast-Start; otherwise 2K/native
     const largeTexCount = companions.textures.filter((t) => t.byteSize > 4 * 1024 * 1024).length;
     const defaultTextureTier: TextureQualityTier = largeTexCount >= 1 ? '2k' : 'native';
 
     const assetId = `asset_${crypto
       .createHash('sha1')
-      .update(`${targetAbs}|${stat.mtimeMs}|${loadFormat}|${loaderMode}`)
+      .update(`${targetAbs}|${stat.mtimeMs}|${loadFormat}|${loaderMode}|${companions.textures.length}`)
       .digest('hex')
       .slice(0, 12)}`;
 
@@ -338,20 +596,46 @@ export class RayLensServerState {
       texturesById,
       referencesById,
       watchedMatPaths: companions.watchedMatPaths,
+      watchedTextureDirs: companions.watchedTextureDirs,
+      texturesDirOverride: resolvedTexturesDir,
+      stripExternalImages,
       pinStore,
     };
 
-    this.fileWatcher.watch(targetAbs, companions.textures, companions.watchedMatPaths);
-    this.recordRecent(targetAbs);
+    const liveStageFile = path.join(projectRoot, '.raylens', 'live_stage.json');
+    this.fileWatcher.watch(
+      targetAbs,
+      companions.textures,
+      companions.watchedMatPaths,
+      companions.watchedTextureDirs,
+      liveStageFile
+    );
+    this.recordRecent(targetAbs, projectRoot, openedBy);
 
-    const recentModels = this.listWorkspaceModels({ directory: projectRoot, limit: 25 });
+    if (args.stageLabel) {
+      this.liveStage = {
+        status: 'synced',
+        label: args.stageLabel,
+        kind: 'geometry',
+        updatedAt: Date.now(),
+      };
+    }
+
+    const recentModels = this.listWorkspaceModels({ directory: projectRoot, limit: 60 });
+    const projectRecentModels = this.getRecentModels({ projectRoot, limit: 30 });
+    const allRecentModels = this.getRecentModels({ limit: 40 });
+
     return {
       manifest,
       theme,
       pins: allModelPins,
       recentModels,
-      workspaceRoot: projectRoot,
+      projectRecentModels,
+      allRecentModels,
+      workspaceRoot: this.workspaceRoot,
+      activeProjectRoot: projectRoot,
       initialView: args.initialView,
+      stageLabel: args.stageLabel,
     };
   }
 
@@ -382,7 +666,7 @@ export class RayLensServerState {
         const prep = await this.fbxCache.prepareFbx(
           lodInfo.absPath,
           this.active.manifest.loaderMode,
-          this.active.manifest.textures.length > 0
+          this.active.stripExternalImages
         );
         target = { loadPath: prep.loadPath, loadFormat: prep.loadFormat };
       } else {
@@ -477,7 +761,6 @@ export class RayLensServerState {
       const loaded = await loadResizedTextureBuffer(absPath, maxSize);
       payload = { key: cacheKey, ...loaded };
       this.textureCache.set(cacheKey, payload);
-      // Cap texture cache to 24 entries
       if (this.textureCache.size > 24) {
         const oldest = this.textureCache.keys().next().value;
         if (oldest) this.textureCache.delete(oldest);
@@ -526,10 +809,17 @@ export class RayLensServerState {
 
     const commands = this.commands.filter((c) => c.id > (args.lastCmdId ?? 0));
 
+    // Expire stale 'synced' badges automatically after 6s so idle polling stays quiet
+    let activeStage = this.liveStage;
+    if (activeStage && activeStage.status === 'synced' && Date.now() - activeStage.updatedAt > 6000) {
+      activeStage = null;
+    }
+
     const resp: PollStateResponse = {
       assetRevision: assetRev,
       assetChangeKind: assetChanged ? (lastEv?.kind ?? 'geometry') : 'none',
       changedTextureIds: assetChanged ? (lastEv?.changedTextureIds ?? []) : [],
+      liveStage: activeStage,
       themeRevision: themeRev,
       commands,
       pinsRevision: pinsRev,
@@ -547,7 +837,10 @@ export class RayLensServerState {
     return resp;
   }
 
-  public requestViewerCapture(payload: Omit<CaptureRequestPayload, 'requestId'>, timeoutMs = 8000): Promise<{
+  public requestViewerCapture(
+    payload: Omit<CaptureRequestPayload, 'requestId'>,
+    timeoutMs = 8000
+  ): Promise<{
     absPath: string;
     compareAbsPath?: string;
   }> {
@@ -600,20 +893,62 @@ export class RayLensServerState {
 
   private loadRecent(): void {
     try {
-      if (fs.existsSync(this.recentJsonPath)) {
-        const arr = JSON.parse(fs.readFileSync(this.recentJsonPath, 'utf8'));
-        if (Array.isArray(arr)) this.recentPaths = arr.filter((x): x is string => typeof x === 'string').slice(0, 20);
+      if (!fs.existsSync(this.recentJsonPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.recentJsonPath, 'utf8'));
+      if (!Array.isArray(parsed)) return;
+
+      const now = Date.now();
+      const loaded: StoredRecentRecord[] = [];
+      const seen = new Set<string>();
+      for (let i = 0; i < parsed.length; i++) {
+        const item = parsed[i];
+        // Backward-compatible migration from v0.1 string[] format
+        if (typeof item === 'string') {
+          const abs = path.resolve(item);
+          if (seen.has(abs)) continue;
+          seen.add(abs);
+          loaded.push({
+            absPath: abs,
+            projectRoot: detectProjectRoot(abs),
+            lastOpenedAt: now - i * 60_000,
+            openCount: 1,
+            openedBy: 'agent',
+          });
+        } else if (item && typeof item === 'object' && typeof (item as StoredRecentRecord).absPath === 'string') {
+          const rec = item as Partial<StoredRecentRecord>;
+          const abs = path.resolve(rec.absPath!);
+          if (seen.has(abs)) continue;
+          seen.add(abs);
+          loaded.push({
+            absPath: abs,
+            projectRoot: rec.projectRoot ? path.resolve(rec.projectRoot) : detectProjectRoot(abs),
+            lastOpenedAt: typeof rec.lastOpenedAt === 'number' ? rec.lastOpenedAt : now - i * 60_000,
+            openCount: typeof rec.openCount === 'number' && rec.openCount > 0 ? rec.openCount : 1,
+            openedBy: rec.openedBy === 'user' ? 'user' : 'agent',
+          });
+        }
       }
+      loaded.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+      this.recentRecords = loaded.slice(0, 100);
     } catch {
-      this.recentPaths = [];
+      this.recentRecords = [];
     }
   }
 
-  private recordRecent(absPath: string): void {
-    this.recentPaths = [absPath, ...this.recentPaths.filter((p) => p !== absPath)].slice(0, 20);
+  private recordRecent(absPath: string, projectRoot: string, openedBy: 'agent' | 'user'): void {
+    const resolved = path.resolve(absPath);
+    const existing = this.recentRecords.find((r) => r.absPath === resolved);
+    const entry: StoredRecentRecord = {
+      absPath: resolved,
+      projectRoot: path.resolve(projectRoot),
+      lastOpenedAt: Date.now(),
+      openCount: (existing?.openCount ?? 0) + 1,
+      openedBy,
+    };
+    this.recentRecords = [entry, ...this.recentRecords.filter((r) => r.absPath !== resolved)].slice(0, 100);
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
-      fs.writeFileSync(this.recentJsonPath, JSON.stringify(this.recentPaths, null, 2), 'utf8');
+      fs.writeFileSync(this.recentJsonPath, JSON.stringify(this.recentRecords, null, 2), 'utf8');
     } catch {
       // non-fatal
     }

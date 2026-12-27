@@ -37,6 +37,15 @@ export async function loadResizedTextureBuffer(
   absPath: string,
   maxSize: number
 ): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number }> {
+  const lower = absPath.toLowerCase();
+  const directMime = lower.endsWith('.png')
+    ? 'image/png'
+    : lower.endsWith('.webp')
+      ? 'image/webp'
+      : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+        ? 'image/jpeg'
+        : null;
+
   const sharp = await getSharp();
   if (sharp) {
     const img = sharp(absPath);
@@ -44,6 +53,16 @@ export async function loadResizedTextureBuffer(
     const origW = meta.width ?? 0;
     const origH = meta.height ?? 0;
     const needsResize = maxSize > 0 && (origW > maxSize || origH > maxSize);
+
+    // Fast-path: never bloat already-compressed PNG/JPEG/WebP files by re-encoding when no resize is needed
+    if (!needsResize && directMime) {
+      return {
+        buffer: fs.readFileSync(absPath),
+        mimeType: directMime,
+        width: origW,
+        height: origH,
+      };
+    }
 
     let pipeline = sharp(absPath);
     if (needsResize) {
@@ -66,13 +85,13 @@ export async function loadResizedTextureBuffer(
 
   // Fallback without sharp: return raw bytes directly
   const raw = fs.readFileSync(absPath);
-  if (absPath.toLowerCase().endsWith('.png')) {
+  if (lower.endsWith('.png')) {
     const parsed = PNG.sync.read(raw);
     return { buffer: raw, mimeType: 'image/png', width: parsed.width, height: parsed.height };
   }
   return {
     buffer: raw,
-    mimeType: absPath.toLowerCase().endsWith('.webp') ? 'image/webp' : 'image/jpeg',
+    mimeType: lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg',
     width: 0,
     height: 0,
   };

@@ -1,10 +1,13 @@
 import { App } from '@modelcontextprotocol/ext-apps';
 import type {
   AssetManifest,
+  ModelFormat,
+  ModelSortOrder,
   OpenModelToolOutput,
   PinRecord,
   PollStateResponse,
   PrismThemeProfile,
+  RecentModelEntry,
   ViewControlPayload,
   WorkspaceModelEntry,
 } from '@raylens/shared';
@@ -185,15 +188,38 @@ export class McpAppBridge {
     modelPath: string,
     options: { preserveCameraView?: boolean; loaderMode?: 'auto' | 'glb_cache' | 'direct_fbx' } = {}
   ): Promise<OpenModelToolOutput> {
-    return this.callTool<OpenModelToolOutput>('open_model', {
-      path: modelPath,
-      preserveCameraView: options.preserveCameraView,
-      loaderMode: options.loaderMode,
-    });
+    try {
+      return await this.callTool<OpenModelToolOutput>('app_open_model', {
+        path: modelPath,
+        preserveCameraView: options.preserveCameraView,
+        loaderMode: options.loaderMode,
+      });
+    } catch {
+      return this.callTool<OpenModelToolOutput>('open_model', {
+        path: modelPath,
+        preserveCameraView: options.preserveCameraView,
+        loaderMode: options.loaderMode,
+      });
+    }
   }
 
-  public async listWorkspaceFiles(query?: string): Promise<{ models: WorkspaceModelEntry[]; workspaceRoot: string }> {
-    return this.callTool('app_list_workspace_files', { query, limit: 80 });
+  public async listWorkspaceFiles(
+    options: string | { query?: string; sortBy?: ModelSortOrder; format?: ModelFormat; limit?: number } = {}
+  ): Promise<{
+    models: WorkspaceModelEntry[];
+    projectRecentModels: RecentModelEntry[];
+    allRecentModels: RecentModelEntry[];
+    workspaceRoot: string;
+    activeProjectRoot: string;
+    activeModelPath: string;
+  }> {
+    const args = typeof options === 'string' ? { query: options } : options;
+    return this.callTool('app_list_workspace_files', {
+      query: args.query,
+      sortBy: args.sortBy,
+      format: args.format,
+      limit: args.limit ?? 120,
+    });
   }
 
   public async fetchAssetBytes(

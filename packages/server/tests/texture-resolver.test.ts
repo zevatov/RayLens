@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PNG } from 'pngjs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveAssetCompanionFiles } from '../src/texture-resolver.js';
+import { clearProjectTextureIndexCache, resolveAssetCompanionFiles } from '../src/texture-resolver.js';
 
 function writeTinyPng(filePath: string, width = 32, height = 16): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -179,5 +179,61 @@ Material:
     expect(slots).toEqual(['baseColor', 'emission', 'maskMap', 'normal']);
     expect(res.textures[0].originalWidth).toBe(64);
     expect(res.textures[0].originalHeight).toBe(64);
+  });
+
+  it('Tier 3: resolves canonical project textures for staging exports (_work/.../Model_wn.fbx) and cross-folder rigged assets', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-resolver-t3-'));
+    tempDirs.push(root);
+
+    // Simulate Unity project root with canonical textures under Assets/Art/Textures/
+    fs.mkdirSync(path.join(root, 'ProjectSettings'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 6000.0\n');
+
+    const texDir = path.join(root, 'Assets', 'Art', 'Fleet', 'Textures');
+    const stagingDir = path.join(root, '_work', 'geo_align', 'fixed');
+    const rigDir = path.join(root, 'Assets', 'Art', 'Characters', 'Rigged');
+    const propMatDir = path.join(root, 'Assets', 'Art', 'Staging', 'tool_glove');
+    fs.mkdirSync(texDir, { recursive: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+    fs.mkdirSync(rigDir, { recursive: true });
+    fs.mkdirSync(propMatDir, { recursive: true });
+
+    // Canonical module textures far away from _work/geo_align/fixed/
+    writeTinyPng(path.join(texDir, 'T_Mod_Aft_Chamber_BaseColor.png'), 128, 128);
+    writeTinyPng(path.join(texDir, 'T_Mod_Aft_Chamber_Normal.png'), 128, 128);
+    writeTinyPng(path.join(texDir, 'T_Mod_Aft_Chamber_MaskMap.png'), 128, 128);
+
+    const stagedFbx = path.join(stagingDir, 'Mod_Aft_Chamber_wn.fbx');
+    fs.writeFileSync(stagedFbx, 'Kaydara FBX Binary  \0');
+
+    const stagedRes = resolveAssetCompanionFiles(stagedFbx, root);
+    expect(stagedRes.textures.length).toBe(3);
+    expect(stagedRes.textures.every((t) => t.source === 'project_index')).toBe(true);
+    expect(stagedRes.textures.map((t) => t.slot).sort()).toEqual(['baseColor', 'maskMap', 'normal']);
+
+    // Cross-folder rigged model whose embedded material matches a .mat in another folder
+    const glovePng = path.join(propMatDir, 'tool_glove_BaseColor.png');
+    writeTinyPng(glovePng, 64, 64);
+    const gGlove = 'cccccccccccccccccccccccccccccccc';
+    fs.writeFileSync(`${glovePng}.meta`, `fileFormatVersion: 2\nguid: ${gGlove}\n`);
+    fs.writeFileSync(
+      path.join(propMatDir, 'Mat_tool_glove.mat'),
+      `%YAML 1.1\nMaterial:\n  m_Name: Mat_tool_glove\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: ${gGlove}, type: 3}\n`
+    );
+
+    const riggedFbx = path.join(rigDir, 'PlayerGlove_Right_Rigged.fbx');
+    fs.writeFileSync(
+      riggedFbx,
+      Buffer.concat([
+        Buffer.from('Kaydara FBX Binary  \0'),
+        Buffer.from('Mat_tool_glove\x00\x01Material'),
+      ])
+    );
+
+    clearProjectTextureIndexCache();
+    const riggedRes = resolveAssetCompanionFiles(riggedFbx, root);
+    expect(riggedRes.materials.some((m) => m.name === 'Mat_tool_glove')).toBe(true);
+    expect(riggedRes.textures.length).toBe(1);
+    expect(riggedRes.textures[0].name).toBe('tool_glove_BaseColor.png');
   });
 });

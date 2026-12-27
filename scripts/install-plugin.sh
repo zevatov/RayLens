@@ -15,13 +15,14 @@ npm run build
 npm run bundle:check
 
 echo "==> Preparing plugin bundle at ${TARGET_DIR}..."
-mkdir -p "${TARGET_DIR}/dist/server" "${TARGET_DIR}/dist/viewer" "${TARGET_DIR}/skills/raylens" "${TARGET_DIR}/rules" "${TARGET_DIR}/assets"
+mkdir -p "${TARGET_DIR}/dist/server" "${TARGET_DIR}/dist/viewer" "${TARGET_DIR}/skills/raylens" "${TARGET_DIR}/rules" "${TARGET_DIR}/scripts" "${TARGET_DIR}/assets"
 
-# Copy plugin metadata, MCP config, skill, always-on agent rule, and vector logo
+# Copy plugin metadata, MCP config, skill, always-on agent rule, live helper, and vector logo
 cp "${REPO_ROOT}/plugin/plugin.json" "${TARGET_DIR}/plugin.json"
 cp "${REPO_ROOT}/plugin/mcp_config.json" "${TARGET_DIR}/mcp_config.json"
 cp "${REPO_ROOT}/plugin/skills/raylens/SKILL.md" "${TARGET_DIR}/skills/raylens/SKILL.md"
 cp "${REPO_ROOT}/plugin/rules/AGENTS.md" "${TARGET_DIR}/rules/AGENTS.md"
+cp "${REPO_ROOT}/scripts/raylens_live.py" "${TARGET_DIR}/scripts/raylens_live.py"
 cp "${REPO_ROOT}/plugin/assets/logo.svg" "${TARGET_DIR}/assets/logo.svg"
 
 # Copy self-contained single-file viewer HTML (< 10 MiB)

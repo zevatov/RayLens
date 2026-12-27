@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, Columns2, ExternalLink, Grid, Maximize2, X } from 'lucide-preact';
+import { ArrowLeft, Columns2, ExternalLink, Grid, Maximize2, Wand2, X } from 'lucide-preact';
 import * as THREE from 'three';
-import type { AssetManifest, PinRecord } from '@raylens/shared';
+import type { AssetManifest, PinRecord, ResolvedMaterialBinding } from '@raylens/shared';
 import type { McpAppBridge } from '../app/McpAppBridge.js';
 import type { InspectorTextureEntry, LoadedModelBundle } from '../engine/ModelLoader.js';
 
@@ -9,9 +9,11 @@ interface TextureInspectorProps {
   manifest: AssetManifest | null;
   bundle: LoadedModelBundle | null;
   textures: InspectorTextureEntry[];
+  warnings?: string[];
   pins: PinRecord[];
   bridge: McpAppBridge;
   refSplitUrl: string | null;
+  onApplyMaterialBinding?: (binding: ResolvedMaterialBinding) => Promise<void>;
   onToggleRefSplit: (url: string | null) => void;
   onFocusPin: (pin: PinRecord) => void;
   onClose: () => void;
@@ -24,17 +26,27 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function sourceLabel(src: InspectorTextureEntry['source']): string {
+  if (src === 'unity_mat') return 'Unity .mat';
+  if (src === 'project_index') return 'Project';
+  if (src === 'folder_heuristic') return 'Folder';
+  return 'Embedded';
+}
+
 export function TextureInspector({
   manifest,
   bundle,
   textures,
+  warnings = [],
   pins,
   bridge,
   refSplitUrl,
+  onApplyMaterialBinding,
   onToggleRefSplit,
   onFocusPin,
   onClose,
 }: TextureInspectorProps) {
+  const [applyingMat, setApplyingMat] = useState<string | null>(null);
   const [tab, setTab] = useState<'maps' | 'refs'>('maps');
   const [selectedTex, setSelectedTex] = useState<InspectorTextureEntry | null>(null);
   const [nativeUrl, setNativeUrl] = useState<string | null>(null);
@@ -434,33 +446,98 @@ export function TextureInspector({
           </div>
         ) : tab === 'maps' ? (
           /* ── All PBR Maps + Unpacked Unity MaskMap Channels ── */
-          <div class="rl-tex-grid">
-            {textures.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                class="rl-tex-card"
-                onClick={() => {
-                  setNativeUrl(null);
-                  setSelectedTex(t);
-                }}
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            {warnings.length > 0 && (
+              <div
+                class="rl-pin-card"
+                style="border-color:color-mix(in srgb, var(--rl-warning) 50%, transparent);font-size:10.5px;color:var(--rl-warning);"
               >
-                <img class="rl-tex-thumb" src={t.previewUrl} alt={t.label} loading="lazy" />
-                <div class="rl-tex-meta">
-                  <span class="rl-tex-label" title={t.label}>
-                    {t.label}
-                  </span>
-                  <span class="rl-tex-sub">
-                    {t.originalWidth}×{t.originalHeight} · {formatBytes(t.byteSize)}
-                  </span>
-                </div>
-              </button>
-            ))}
-            {textures.length === 0 && (
-              <div style="grid-column:1/-1;color:var(--rl-text-3);text-align:center;padding:18px 0;">
-                No PBR textures found on this model.
+                {warnings.slice(0, 3).map((w, idx) => (
+                  <div key={idx}>{w}</div>
+                ))}
               </div>
             )}
+
+            {/* Quick 1-click Apply button for any resolved material sets not yet bound to mesh slots */}
+            {onApplyMaterialBinding &&
+              manifest &&
+              manifest.materials
+                .filter((b) =>
+                  textures.some((t) => t.isBound === false && (t.materialKey === b.name || t.materialName === b.name))
+                )
+                .map((binding) => (
+                  <div key={binding.name} class="rl-pin-card">
+                    <div class="rl-row">
+                      <div style="min-width:0;">
+                        <div style="font-weight:600;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                          Unbound Set · {binding.name}
+                        </div>
+                        <div style="font-size:10px;color:var(--rl-text-3);">
+                          Material slot name differed from disk maps
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        class="rl-btn primary"
+                        disabled={applyingMat === binding.name}
+                        onClick={async () => {
+                          setApplyingMat(binding.name);
+                          try {
+                            await onApplyMaterialBinding(binding);
+                          } finally {
+                            setApplyingMat(null);
+                          }
+                        }}
+                      >
+                        <Wand2 size={12} /> {applyingMat === binding.name ? 'Applying…' : 'Apply'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+            <div class="rl-tex-grid">
+              {textures.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  class="rl-tex-card"
+                  onClick={() => {
+                    setNativeUrl(null);
+                    setSelectedTex(t);
+                  }}
+                >
+                  <img class="rl-tex-thumb" src={t.previewUrl} alt={t.label} loading="lazy" />
+                  <div class="rl-tex-meta">
+                    <span class="rl-tex-label" title={t.label}>
+                      {t.label}
+                    </span>
+                    <div class="rl-row" style="gap:4px;">
+                      <span class="rl-tex-sub">
+                        {t.originalWidth}×{t.originalHeight} · {formatBytes(t.byteSize)}
+                      </span>
+                    </div>
+                    <div style="display:flex;gap:3px;flex-wrap:wrap;margin-top:2px;">
+                      <span class="rl-pill-tag">{sourceLabel(t.source)}</span>
+                      {t.isBound === false ? (
+                        <span class="rl-pill-tag warn">Unbound</span>
+                      ) : (
+                        <span class="rl-pill-tag live">Bound</span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              ))}
+              {textures.length === 0 && (
+                <div style="grid-column:1/-1;color:var(--rl-text-3);text-align:center;padding:18px 8px;line-height:1.5;">
+                  No PBR textures detected on this model.
+                  <br />
+                  <span style="font-size:10.5px;">
+                    Pass <code>texturesDir</code> to <code>open_model</code> or place maps in{' '}
+                    <code>Textures/</code>.
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           /* ── 2D Concept References (Refs/) ── */

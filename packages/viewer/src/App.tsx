@@ -4,17 +4,20 @@ import { X } from 'lucide-preact';
 import type {
   AssetManifest,
   CameraPresetName,
+  LiveStageState,
   OpenModelToolOutput,
   PinMode,
   PinRecord,
   PinStatus,
   PinTag,
+  RecentModelEntry,
+  ResolvedMaterialBinding,
   TextureQualityTier,
   WorkspaceModelEntry,
 } from '@raylens/shared';
 import { createEmptyUvHit } from '@raylens/shared';
 import { McpAppBridge, type HostCapabilityFlags } from './app/McpAppBridge.js';
-import { ThemeEngine } from './app/ThemeEngine.js';
+import { ThemeEngine, type ThemeUserOverride } from './app/ThemeEngine.js';
 import type { AnimationStateSnapshot } from './engine/AnimationRig.js';
 import type { SurfacePickHit } from './engine/BvhPicker.js';
 import type { OutlinerPartItem } from './engine/ExplodeController.js';
@@ -59,15 +62,21 @@ export function App() {
     canOpenLinks: false,
   });
   const [prismDetected, setPrismDetected] = useState(false);
+  const [themeOverride, setThemeOverride] = useState<ThemeUserOverride>('auto');
 
   const [manifest, setManifest] = useState<AssetManifest | null>(null);
   const [recentModels, setRecentModels] = useState<WorkspaceModelEntry[]>([]);
+  const [projectRecentModels, setProjectRecentModels] = useState<RecentModelEntry[]>([]);
+  const [allRecentModels, setAllRecentModels] = useState<RecentModelEntry[]>([]);
   const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const [activeProjectRoot, setActiveProjectRoot] = useState('');
   const [showFilePicker, setShowFilePicker] = useState(false);
 
   const [loadingStage, setLoadingStage] = useState<string | null>(null);
   const [loadingPct, setLoadingPct] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [liveStage, setLiveStage] = useState<LiveStageState | null>(null);
+  const [textureWarnings, setTextureWarnings] = useState<string[]>([]);
 
   const [stats, setStats] = useState<SceneStatsSnapshot | null>(null);
   const [parts, setParts] = useState<OutlinerPartItem[]>([]);
@@ -134,10 +143,30 @@ export function App() {
   textureTierRef.current = textureTier;
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveStageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastLiveStageTsRef = useRef(0);
+
   const showToast = (msg: string, ms = 2600) => {
     setToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), ms);
+  };
+
+  const flashLiveStage = (next: LiveStageState | null) => {
+    if (liveStageTimerRef.current) {
+      clearTimeout(liveStageTimerRef.current);
+      liveStageTimerRef.current = null;
+    }
+    if (!next || next.status === 'idle' || !next.label) {
+      setLiveStage(null);
+      return;
+    }
+    setLiveStage(next);
+    if (next.status === 'synced') {
+      liveStageTimerRef.current = setTimeout(() => {
+        setLiveStage(null);
+      }, 2800);
+    }
   };
 
   const loadDemoProbe = () => {
@@ -149,23 +178,26 @@ export function App() {
     setStats(res.stats);
     setParts(res.parts);
     setTextures(res.textures);
+    setTextureWarnings([]);
     setAnim(res.anim);
     setShowFilePicker(false);
     setRefSplitUrl(null);
-    showToast('Loaded Demo Probe (Procedural PBR + Animation)');
+    showToast('Loaded Optical Calibration Unit MK-II');
   };
 
   const loadManifestIntoScene = async (
     nextManifest: AssetManifest,
     targetLod = 0,
     tierOverride?: TextureQualityTier,
-    preserveCameraOverride?: boolean
+    preserveCameraOverride?: boolean,
+    liveUpdateKind?: 'geometry' | 'texture'
   ) => {
     const sm = sceneRef.current;
     const bridge = bridgeRef.current;
     if (!sm || !bridge) return;
 
     const effectiveTier = tierOverride ?? nextManifest.defaultTextureTier;
+    const shouldPreserve = preserveCameraOverride ?? nextManifest.preserveCameraView;
     setTextureTier(effectiveTier);
     setLodIndex(targetLod);
     setLoadingStage(`Loading ${nextManifest.name}…`);
@@ -183,16 +215,24 @@ export function App() {
         }
       );
       const res = sm.mountBundle(bundle, {
-        preserveCameraView: preserveCameraOverride ?? nextManifest.preserveCameraView,
+        preserveCameraView: shouldPreserve,
       });
       setStats(res.stats);
       setParts(res.parts);
       setTextures(res.textures);
+      setTextureWarnings(bundle.warnings || []);
       setAnim(res.anim);
       setExplode(0);
       setShowFilePicker(false);
       pollRevRef.current.assetRev = nextManifest.revision;
-      if (nextManifest.conversionMessage) {
+
+      if (liveUpdateKind || shouldPreserve) {
+        sm.triggerLiveSyncEffect(liveUpdateKind ?? 'geometry');
+      }
+
+      if (bundle.warnings && bundle.warnings.length > 0) {
+        showToast(`${bundle.warnings.length} map warning(s) — inspect Maps panel`, 3600);
+      } else if (nextManifest.conversionMessage) {
         showToast(nextManifest.conversionMessage, 2400);
       }
     } catch (err) {
@@ -205,7 +245,10 @@ export function App() {
 
   const applyOpenModelResult = async (output: OpenModelToolOutput) => {
     setRecentModels(output.recentModels || []);
+    if (output.projectRecentModels) setProjectRecentModels(output.projectRecentModels);
+    if (output.allRecentModels) setAllRecentModels(output.allRecentModels);
     setWorkspaceRoot(output.workspaceRoot || '');
+    if (output.activeProjectRoot) setActiveProjectRoot(output.activeProjectRoot);
     setPins(output.pins || []);
     if (output.theme) {
       themeRef.current?.applyPrismProfile(output.theme);
@@ -218,8 +261,31 @@ export function App() {
       return;
     }
 
+    const isSameLiveReload = manifestRef.current?.absPath === output.manifest.absPath;
     setManifest(output.manifest);
-    await loadManifestIntoScene(output.manifest, 0);
+    await loadManifestIntoScene(
+      output.manifest,
+      0,
+      undefined,
+      undefined,
+      isSameLiveReload ? 'geometry' : undefined
+    );
+
+    if (output.stageLabel) {
+      flashLiveStage({
+        status: 'synced',
+        label: output.stageLabel,
+        kind: 'geometry',
+        updatedAt: Date.now(),
+      });
+    } else if (isSameLiveReload) {
+      flashLiveStage({
+        status: 'synced',
+        label: `${output.manifest.name} updated`,
+        kind: 'geometry',
+        updatedAt: Date.now(),
+      });
+    }
 
     if (output.initialView && sceneRef.current) {
       const applied = sceneRef.current.applyControlPayload(output.initialView, output.pins || []);
@@ -274,6 +340,21 @@ export function App() {
     bridge.setHandlers({
       onCapabilities: (caps) => setCapabilities(caps),
       onToolInput: (args) => {
+        if (typeof args.stageLabel === 'string' && args.stageLabel.trim()) {
+          flashLiveStage({
+            status: 'running',
+            label: args.stageLabel.trim(),
+            kind: 'stage',
+            updatedAt: Date.now(),
+          });
+        }
+        if (typeof args.liveStatus === 'string') {
+          flashLiveStage(
+            args.liveStatus.trim()
+              ? { status: 'running', label: args.liveStatus.trim(), kind: 'stage', updatedAt: Date.now() }
+              : null
+          );
+        }
         if (typeof args.path === 'string' && args.path) {
           setLoadingStage(`Preparing ${args.path.split('/').pop()}…`);
           setLoadingPct(4);
@@ -283,8 +364,15 @@ export function App() {
         if (openOut) {
           void applyOpenModelResult(openOut);
         } else if (raw.control && sceneRef.current) {
+          const ctrl = raw.control as Record<string, unknown>;
+          if ('liveStatus' in ctrl) {
+            const ls = typeof ctrl.liveStatus === 'string' ? ctrl.liveStatus.trim() : '';
+            flashLiveStage(
+              ls ? { status: 'running', label: ls, kind: 'stage', updatedAt: Date.now() } : null
+            );
+          }
           const applied = sceneRef.current.applyControlPayload(
-            raw.control as Record<string, unknown>,
+            ctrl,
             pinsRef.current
           );
           if (applied.display) setDisplay(applied.display);
@@ -343,6 +431,29 @@ export function App() {
       },
       loadDemo: () => loadDemoProbe(),
       getRenderCount: () => sm.renderCount,
+      setThemeOverride: (mode: ThemeUserOverride) => {
+        themeEngine.setUserOverride(mode);
+        setThemeOverride(mode);
+      },
+      triggerLiveSync: (kind: 'geometry' | 'texture' = 'geometry', label?: string) => {
+        sm.triggerLiveSyncEffect(kind);
+        if (label) {
+          flashLiveStage({ status: 'synced', label, kind, updatedAt: Date.now() });
+        }
+      },
+      setLiveStageDemo: (stage: LiveStageState | null) => flashLiveStage(stage),
+      openPickerDemo: (data?: {
+        models?: WorkspaceModelEntry[];
+        projectRecentModels?: RecentModelEntry[];
+        allRecentModels?: RecentModelEntry[];
+        activeProjectRoot?: string;
+      }) => {
+        if (data?.models) setRecentModels(data.models);
+        if (data?.projectRecentModels) setProjectRecentModels(data.projectRecentModels);
+        if (data?.allRecentModels) setAllRecentModels(data.allRecentModels);
+        if (data?.activeProjectRoot) setActiveProjectRoot(data.activeProjectRoot);
+        setShowFilePicker(true);
+      },
       loadTestAsset: async (manifestObj: AssetManifest, modelBytesB64: string, texDataUrls: Record<string, { url: string; width: number; height: number }>) => {
         const bin = atob(modelBytesB64);
         const bytes = new Uint8Array(bin.length);
@@ -430,7 +541,13 @@ export function App() {
           setPins(poll.pins);
         }
 
-        // Live-reload on disk edits with preserveCameraView = true!
+        // Live-stage status updates from control_view({ liveStatus }) or .raylens/live_stage.json
+        if (poll.liveStage && poll.liveStage.updatedAt > lastLiveStageTsRef.current) {
+          lastLiveStageTsRef.current = poll.liveStage.updatedAt;
+          flashLiveStage(poll.liveStage);
+        }
+
+        // Live-reload on disk edits with preserveCameraView = true + holographic scan-wave!
         if (poll.assetChangeKind && poll.assetChangeKind !== 'none' && poll.manifest) {
           pollRevRef.current.assetRev = poll.assetRevision;
           if (poll.assetChangeKind === 'texture' && (poll.changedTextureIds?.length ?? 0) > 0) {
@@ -441,11 +558,21 @@ export function App() {
               textureTierRef.current
             );
             setTextures(updatedTex);
-            showToast('Textures hot-reloaded · camera preserved');
+            flashLiveStage({
+              status: 'synced',
+              label: 'Textures hot-reloaded · camera preserved',
+              kind: 'texture',
+              updatedAt: Date.now(),
+            });
           } else {
             setManifest(poll.manifest);
-            await loadManifestIntoScene(poll.manifest, lodIndex, textureTierRef.current, true);
-            showToast('Model reloaded from disk · camera preserved');
+            await loadManifestIntoScene(poll.manifest, lodIndex, textureTierRef.current, true, 'geometry');
+            flashLiveStage({
+              status: 'synced',
+              label: 'Model synced from disk · camera preserved',
+              kind: 'geometry',
+              updatedAt: Date.now(),
+            });
           }
         }
 
@@ -453,6 +580,12 @@ export function App() {
         for (const cmd of poll.commands) {
           if (cmd.id > pollRevRef.current.cmdId) pollRevRef.current.cmdId = cmd.id;
           if (cmd.type === 'control_view') {
+            if ('liveStatus' in cmd.payload) {
+              const ls = typeof cmd.payload.liveStatus === 'string' ? cmd.payload.liveStatus.trim() : '';
+              flashLiveStage(
+                ls ? { status: 'running', label: ls, kind: 'stage', updatedAt: Date.now() } : null
+              );
+            }
             const applied = sm.applyControlPayload(cmd.payload, pinsRef.current);
             if (applied.display) setDisplay(applied.display);
             if (applied.lighting) setLighting(applied.lighting);
@@ -500,9 +633,9 @@ export function App() {
       } finally {
         busy = false;
       }
-    }, 1400);
+    }, liveStage?.status === 'running' ? 750 : 1400);
     return () => clearInterval(timer);
-  }, [capabilities.connected, lodIndex]);
+  }, [capabilities.connected, lodIndex, liveStage?.status]);
 
   // Keyboard shortcuts: [1][2][3][4], Esc, Space, W, C, R
   useEffect(() => {
@@ -905,8 +1038,11 @@ export function App() {
             void bridgeRef.current
               .listWorkspaceFiles()
               .then((res) => {
-                setRecentModels(res.models);
-                setWorkspaceRoot(res.workspaceRoot);
+                setRecentModels(res.models || []);
+                setProjectRecentModels(res.projectRecentModels || []);
+                setAllRecentModels(res.allRecentModels || []);
+                setWorkspaceRoot(res.workspaceRoot || '');
+                setActiveProjectRoot(res.activeProjectRoot || res.workspaceRoot || '');
               })
               .catch(() => {});
           }
@@ -928,6 +1064,11 @@ export function App() {
           lighting={lighting}
           helpers={helpers}
           prismDetected={prismDetected}
+          themeOverride={themeOverride}
+          onChangeThemeOverride={(mode) => {
+            themeRef.current?.setUserOverride(mode);
+            setThemeOverride(mode);
+          }}
           onUpdateDisplay={updateDisplay}
           onUpdateLighting={updateLighting}
           onUpdateHelpers={updateHelpers}
@@ -940,9 +1081,26 @@ export function App() {
           manifest={manifest}
           bundle={sceneRef.current?.getBundle() ?? null}
           textures={textures}
+          warnings={textureWarnings}
           pins={pins}
           bridge={bridgeRef.current}
           refSplitUrl={refSplitUrl}
+          onApplyMaterialBinding={async (binding: ResolvedMaterialBinding) => {
+            if (!sceneRef.current || !manifest || !bridgeRef.current) return;
+            const updated = await sceneRef.current.applyManualMaterialBinding(
+              binding,
+              manifest,
+              bridgeRef.current,
+              textureTierRef.current
+            );
+            setTextures(updated);
+            flashLiveStage({
+              status: 'synced',
+              label: `Applied ${binding.name} textures`,
+              kind: 'texture',
+              updatedAt: Date.now(),
+            });
+          }}
           onToggleRefSplit={setRefSplitUrl}
           onFocusPin={handleFocusPin}
           onClose={() => setActiveDrawer(null)}
@@ -1077,11 +1235,12 @@ export function App() {
         }}
       />
 
-      {/* Bottom Stats + Orientation Gizmo + Toast */}
+      {/* Bottom Stats + Orientation Gizmo + Live Sync Pill + Toast */}
       <HudOverlay
         stats={stats}
         hasAnimBar={anim.hasRigOrAnim}
         toast={toast}
+        liveStage={liveStage}
         onCameraPreset={(p: CameraPresetName) => sceneRef.current?.setCameraPreset(p, true)}
       />
 
@@ -1170,7 +1329,11 @@ export function App() {
       {showFilePicker && (
         <FilePickerModal
           models={recentModels}
+          projectRecentModels={projectRecentModels}
+          allRecentModels={allRecentModels}
           workspaceRoot={workspaceRoot}
+          activeProjectRoot={activeProjectRoot || manifest?.projectRoot || workspaceRoot}
+          activeModelPath={manifest?.absPath}
           canClose={Boolean(stats)}
           onSelectModel={async (absPath) => {
             setShowFilePicker(false);
@@ -1189,8 +1352,12 @@ export function App() {
           onRefreshSearch={(q) => {
             if (capabilities.connected && bridgeRef.current) {
               void bridgeRef.current
-                .listWorkspaceFiles(q)
-                .then((res) => setRecentModels(res.models))
+                .listWorkspaceFiles({ query: q })
+                .then((res) => {
+                  setRecentModels(res.models || []);
+                  if (res.projectRecentModels) setProjectRecentModels(res.projectRecentModels);
+                  if (res.allRecentModels) setAllRecentModels(res.allRecentModels);
+                })
                 .catch(() => {});
             }
           }}

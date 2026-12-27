@@ -1,17 +1,29 @@
-import type { CameraPresetName } from '@raylens/shared';
+import type { CameraPresetName, LiveStageState } from '@raylens/shared';
 import type { SceneStatsSnapshot } from '../engine/SceneManager.js';
 
 interface HudOverlayProps {
   stats: SceneStatsSnapshot | null;
   hasAnimBar: boolean;
   toast: string | null;
+  liveStage: LiveStageState | null;
   onCameraPreset: (preset: CameraPresetName) => void;
 }
 
-export function HudOverlay({ stats, hasAnimBar, toast, onCameraPreset }: HudOverlayProps) {
+export function HudOverlay({ stats, hasAnimBar, toast, liveStage, onCameraPreset }: HudOverlayProps) {
+  const showLivePill = Boolean(liveStage && liveStage.status !== 'idle' && liveStage.label);
+
   return (
     <>
-      {toast && <div class="rl-toast rl-glass-strong">{toast}</div>}
+      {showLivePill && liveStage && (
+        <div class={`rl-live-pill rl-glass-strong ${liveStage.status}`} role="status" aria-live="polite">
+          <span class="rl-live-dot" />
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            {liveStage.status === 'running' ? `Live · ${liveStage.label}` : `Synced · ${liveStage.label}`}
+          </span>
+        </div>
+      )}
+
+      {!showLivePill && toast && <div class="rl-toast rl-glass-strong">{toast}</div>}
 
       {stats && (
         <div class={`rl-stats-pill rl-glass ${hasAnimBar ? 'lifted' : ''}`}>

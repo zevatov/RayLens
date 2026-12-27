@@ -1,5 +1,6 @@
 import { X } from 'lucide-preact';
 import type { BackgroundMode, ChannelMode, LightPreset, RenderMode } from '@raylens/shared';
+import type { ThemeUserOverride } from '../app/ThemeEngine.js';
 import type { LightingSettings } from '../engine/LightingRig.js';
 import type { DisplayState } from '../engine/ShaderModes.js';
 
@@ -8,6 +9,8 @@ interface DisplayDrawerProps {
   lighting: LightingSettings;
   helpers: { showGrid: boolean; showBounds: boolean; showScaleRef: boolean };
   prismDetected: boolean;
+  themeOverride: ThemeUserOverride;
+  onChangeThemeOverride: (mode: ThemeUserOverride) => void;
   onUpdateDisplay: (patch: Partial<DisplayState>) => void;
   onUpdateLighting: (patch: Partial<LightingSettings>) => void;
   onUpdateHelpers: (patch: { showGrid?: boolean; showBounds?: boolean; showScaleRef?: boolean }) => void;
@@ -51,6 +54,15 @@ const BACKGROUNDS: Array<{ id: BackgroundMode; label: string }> = [
   { id: 'sky', label: 'Sky' },
 ];
 
+const THEME_MODES: Array<{ id: ThemeUserOverride; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'host', label: 'Antigravity' },
+  { id: 'obsidian', label: 'Obsidian' },
+  { id: 'warm', label: 'Warm' },
+  { id: 'crystal', label: 'Crystal' },
+  { id: 'alabaster', label: 'Alabaster' },
+];
+
 function rangeStyle(val: number, min: number, max: number) {
   return {
     '--control-value': String(val),
@@ -64,6 +76,8 @@ export function DisplayDrawer({
   lighting,
   helpers,
   prismDetected,
+  themeOverride,
+  onChangeThemeOverride,
   onUpdateDisplay,
   onUpdateLighting,
   onUpdateHelpers,
@@ -309,6 +323,25 @@ export function DisplayDrawer({
                 onClick={() => onUpdateLighting({ background: bg.id })}
               >
                 {bg.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* UI Theme / Obsidian Prism Sync */}
+        <div>
+          <div class="rl-section-title">
+            UI Theme · {prismDetected ? 'Obsidian Prism Sync' : 'Native Antigravity'}
+          </div>
+          <div class="rl-chip-grid">
+            {THEME_MODES.map((tm) => (
+              <button
+                key={tm.id}
+                type="button"
+                class={`rl-chip ${themeOverride === tm.id ? 'active' : ''}`}
+                onClick={() => onChangeThemeOverride(tm.id)}
+              >
+                {tm.label}
               </button>
             ))}
           </div>

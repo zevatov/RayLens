@@ -40,7 +40,7 @@ export function TopBar({
   onSelectLod,
   onChangeTextureTier,
 }: TopBarProps) {
-  const modelTitle = manifest?.name || 'Demo Probe';
+  const modelTitle = manifest?.name || 'Calibration MK-II';
   const hasLods = (manifest?.lods?.length ?? 0) > 1;
   const has4kTex = (manifest?.textures ?? []).some(
     (t) => t.originalWidth > 2048 || t.originalHeight > 2048

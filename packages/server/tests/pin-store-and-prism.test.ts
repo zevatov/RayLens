@@ -5,7 +5,9 @@ import { PNG } from 'pngjs';
 import { createEmptyUvHit } from '@raylens/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PinStore } from '../src/pin-store.js';
+import { loadResizedTextureBuffer } from '../src/image-composer.js';
 import { PrismThemeSync, parsePrismConfigJson } from '../src/prism-theme-sync.js';
+import { RayLensServerState } from '../src/state.js';
 
 function makeSolidPngBase64(r: number, g: number, b: number, width = 96, height = 64): string {
   const png = new PNG({ width, height });
@@ -194,6 +196,71 @@ describe('Obsidian Prism Theme Sync (Clean-Room)', () => {
     expect(prof.detected).toBe(false);
     expect(prof.source).toBe('host_default');
     expect(prof.palette).toBe('host');
+    expect(prof.smokedGlass).toBe(false);
     sync.dispose();
+  });
+
+  it('forward-compatibly inherits live CSS vars when a future Obsidian Prism introduces unknown palettes/accents', () => {
+    const future = parsePrismConfigJson(
+      JSON.stringify({
+        configVersion: 3,
+        palette: 'aurora_v2',
+        accentTone: 'emerald_prism',
+        cornerStyle: 'soft',
+        themeOverride: 'dark',
+      }),
+      5
+    );
+    expect(future.detected).toBe(true);
+    expect(future.palette).toBe('host');
+    expect(future.rawPalette).toBe('aurora_v2');
+    expect(future.accentTone).toBe('follow');
+    expect(future.rawAccentTone).toBe('emerald_prism');
+  });
+
+  it('migrates legacy recent.json, scopes recents per project, and avoids bloating unresized PNGs', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-recents-'));
+    tempDirs.push(root);
+
+    const projA = path.join(root, 'ProjectA');
+    const projB = path.join(root, 'ProjectB');
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(path.join(projA, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(projB, '.git'), { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const modelA = path.join(projA, 'ship.obj');
+    const modelB = path.join(projB, 'drone.obj');
+    const objText = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+    fs.writeFileSync(modelA, objText);
+    fs.writeFileSync(modelB, objText);
+
+    // Seed legacy v0.1 flat string[] recent.json
+    fs.writeFileSync(path.join(dataDir, 'recent.json'), JSON.stringify([modelB, modelA]));
+
+    const state = new RayLensServerState({ dataDir, workspaceRoot: projA });
+    try {
+      const recA = state.getRecentModels({ projectRoot: projA });
+      expect(recA.map((r) => r.name)).toEqual(['ship.obj']);
+      const recAll = state.getRecentModels({});
+      expect(recAll.map((r) => r.name)).toEqual(['drone.obj', 'ship.obj']);
+
+      await state.openModel({ path: modelA, openedBy: 'user', stageLabel: 'Initial check' });
+      expect(state.getLiveStage()?.label).toBe('Initial check');
+      const recAAfter = state.getRecentModels({ projectRoot: projA });
+      expect(recAAfter[0].openedBy).toBe('user');
+      expect(recAAfter[0].openCount).toBe(2);
+    } finally {
+      state.dispose();
+    }
+
+    // Verify image pass-through preserves exact raw PNG byte size when no resize is needed
+    const samplePngPath = path.join(root, 'sample.png');
+    const rawPng = Buffer.from(makeSolidPngBase64(120, 180, 220, 64, 64), 'base64');
+    fs.writeFileSync(samplePngPath, rawPng);
+    const loaded = await loadResizedTextureBuffer(samplePngPath, 2048);
+    expect(loaded.buffer.length).toBe(rawPng.length);
+    expect(loaded.width).toBe(64);
+    expect(loaded.height).toBe(64);
   });
 });

@@ -7,6 +7,8 @@ import type { PrismThemeProfile } from '@raylens/shared';
 
 type ThemeChangeListener = (state: EffectiveThemeState) => void;
 
+export type ThemeUserOverride = 'auto' | 'host' | 'obsidian' | 'warm' | 'crystal' | 'alabaster';
+
 export interface EffectiveThemeState {
   theme: 'dark' | 'light';
   palette: 'obsidian' | 'warm' | 'host';
@@ -17,18 +19,23 @@ export interface EffectiveThemeState {
   performanceMode: 'quality' | 'balanced' | 'performance';
   reducedMotion: boolean;
   prismDetected: boolean;
+  userOverride: ThemeUserOverride;
 }
 
 /**
- * 3-Layer Clean-Room Theme Engine (100% MIT):
+ * 3-Layer Forward-Compatible Clean-Room Theme Engine (100% MIT):
  * 1. Official SEP-1865 host context (`applyDocumentTheme` + `applyHostStyleVariables` + `onhostcontextchanged`).
- * 2. Optional `postMessage` theme listener (`theme-change` / `ag-prism-workbench-sync`).
+ * 2. Optional `postMessage` theme listener (`theme-change` / `ag-prism-workbench-sync`) with live CSS variable bridging
+ *    so future Obsidian Prism versions with new palettes/accents automatically style RayLens dynamically.
  * 3. Server-synced read-only `PrismThemeProfile` from `~/.gemini/config/plugins/obsidian-prism/config.json`.
+ *    When Obsidian Prism is absent (or user selects Host Native), RayLens renders 100% pure native Antigravity styling.
  */
 export class ThemeEngine {
   private hostTheme: 'dark' | 'light' = 'dark';
   private prismProfile: PrismThemeProfile | null = null;
   private postMsgOverride: Partial<EffectiveThemeState> | null = null;
+  private livePrismCssVars: Record<string, string> = {};
+  private userOverride: ThemeUserOverride = 'auto';
   private listeners = new Set<ThemeChangeListener>();
   private messageHandler: (ev: MessageEvent) => void;
 
@@ -55,6 +62,15 @@ export class ThemeEngine {
     return () => this.listeners.delete(cb);
   }
 
+  public setUserOverride(mode: ThemeUserOverride): void {
+    this.userOverride = mode;
+    this.apply();
+  }
+
+  public getUserOverride(): ThemeUserOverride {
+    return this.userOverride;
+  }
+
   public applyHostContext(ctx: McpUiHostContext | undefined | null): void {
     if (!ctx) return;
     if (ctx.theme === 'dark' || ctx.theme === 'light') {
@@ -77,7 +93,7 @@ export class ThemeEngine {
     const data = ev.data as Record<string, unknown> | null;
     if (!data || typeof data !== 'object') return;
 
-    // Layer 2A: Sidecar theme-change protocol
+    // Layer 2A: Sidecar theme-change protocol (forward-compatible live CSS vars from Obsidian Prism)
     if (data.type === 'theme-change' && data.payload && typeof data.payload === 'object') {
       const p = data.payload as {
         themeType?: string;
@@ -85,10 +101,12 @@ export class ThemeEngine {
         cssVariables?: Record<string, string>;
       };
       if (p.cssVariables) {
+        this.livePrismCssVars = {};
         const root = document.documentElement;
         for (const [k, v] of Object.entries(p.cssVariables)) {
-          if (k.startsWith('--') && typeof v === 'string') {
-            root.style.setProperty(k, v);
+          if (k.startsWith('--') && typeof v === 'string' && v.trim()) {
+            this.livePrismCssVars[k] = v.trim();
+            root.style.setProperty(k, v.trim());
           }
         }
       }
@@ -109,6 +127,9 @@ export class ThemeEngine {
       if (data.theme === 'dark' || data.theme === 'light') next.theme = data.theme;
       if (data.palette === 'obsidian' || data.palette === 'warm' || data.palette === 'host') {
         next.palette = data.palette;
+      } else if (typeof data.palette === 'string') {
+        // Unknown future palette -> gracefully inherit live host/Prism CSS vars
+        next.palette = 'host';
       }
       if (data.lightPreset === 'crystal' || data.lightPreset === 'alabaster') {
         next.lightPreset = data.lightPreset;
@@ -121,6 +142,8 @@ export class ThemeEngine {
         data.accent === 'mono'
       ) {
         next.accentTone = data.accent;
+      } else if (typeof data.accent === 'string') {
+        next.accentTone = 'follow';
       }
       if (data.corners === 'sharp' || data.corners === 'balanced' || data.corners === 'soft') {
         next.cornerStyle = data.corners;
@@ -135,17 +158,42 @@ export class ThemeEngine {
     const pm = this.postMsgOverride;
     const prismDetected = Boolean(p?.detected || pm?.prismDetected);
 
-    const theme: 'dark' | 'light' =
-      pm?.theme ??
-      (p?.detected && p.mode !== 'auto' ? p.mode : this.hostTheme);
-
-    const palette = pm?.palette ?? (p?.detected ? p.palette : 'host');
-    const lightPreset = pm?.lightPreset ?? (p?.detected ? p.lightPreset : 'crystal');
-    const accentTone = pm?.accentTone ?? (p?.detected ? p.accentTone : 'follow');
+    let theme: 'dark' | 'light' =
+      pm?.theme ?? (p?.detected && p.mode !== 'auto' ? p.mode : this.hostTheme);
+    let palette: 'obsidian' | 'warm' | 'host' = pm?.palette ?? (p?.detected ? p.palette : 'host');
+    let lightPreset: 'crystal' | 'alabaster' = pm?.lightPreset ?? (p?.detected ? p.lightPreset : 'crystal');
+    let accentTone: EffectiveThemeState['accentTone'] =
+      pm?.accentTone ?? (p?.detected ? p.accentTone : 'follow');
     const cornerStyle = pm?.cornerStyle ?? (p?.detected ? p.cornerStyle : 'balanced');
-    const smokedGlass = p?.detected ? p.smokedGlass : false;
+    let smokedGlass = p?.detected ? p.smokedGlass : false;
     const performanceMode = p?.detected ? p.performanceMode : 'balanced';
     const reducedMotion = p?.detected ? p.reducedMotion : false;
+
+    // Explicit user override from DisplayDrawer (allows pinning pure native Antigravity or any preset)
+    if (this.userOverride === 'host') {
+      theme = this.hostTheme;
+      palette = 'host';
+      accentTone = 'follow';
+      smokedGlass = false;
+    } else if (this.userOverride === 'obsidian') {
+      theme = 'dark';
+      palette = 'obsidian';
+      smokedGlass = true;
+    } else if (this.userOverride === 'warm') {
+      theme = 'dark';
+      palette = 'warm';
+      smokedGlass = true;
+    } else if (this.userOverride === 'crystal') {
+      theme = 'light';
+      palette = 'obsidian';
+      lightPreset = 'crystal';
+      smokedGlass = true;
+    } else if (this.userOverride === 'alabaster') {
+      theme = 'light';
+      palette = 'warm';
+      lightPreset = 'alabaster';
+      smokedGlass = true;
+    }
 
     return {
       theme,
@@ -157,7 +205,37 @@ export class ThemeEngine {
       performanceMode,
       reducedMotion,
       prismDetected,
+      userOverride: this.userOverride,
     };
+  }
+
+  private applyLivePrismBridgedVars(root: HTMLElement, state: EffectiveThemeState): void {
+    const useLivePrism =
+      this.userOverride !== 'host' &&
+      state.prismDetected &&
+      Object.keys(this.livePrismCssVars).length > 0;
+
+    if (!useLivePrism) {
+      root.removeAttribute('data-prism-live');
+      root.style.removeProperty('--rl-prism-live-accent');
+      root.style.removeProperty('--rl-prism-live-bg');
+      root.style.removeProperty('--rl-prism-live-surface');
+      return;
+    }
+
+    root.setAttribute('data-prism-live', '1');
+    const liveAccent = this.livePrismCssVars['--accent'] || this.livePrismCssVars['--primary'];
+    const liveBg = this.livePrismCssVars['--bg'] || this.livePrismCssVars['--background'];
+    const liveSurface = this.livePrismCssVars['--surface'] || this.livePrismCssVars['--card'];
+
+    if (liveAccent) root.style.setProperty('--rl-prism-live-accent', liveAccent);
+    else root.style.removeProperty('--rl-prism-live-accent');
+
+    if (liveBg) root.style.setProperty('--rl-prism-live-bg', liveBg);
+    else root.style.removeProperty('--rl-prism-live-bg');
+
+    if (liveSurface) root.style.setProperty('--rl-prism-live-surface', liveSurface);
+    else root.style.removeProperty('--rl-prism-live-surface');
   }
 
   private apply(): void {
@@ -172,6 +250,8 @@ export class ThemeEngine {
     root.setAttribute('data-perf', state.performanceMode);
     root.setAttribute('data-motion', state.reducedMotion ? 'reduced' : 'standard');
     root.style.colorScheme = state.theme;
+
+    this.applyLivePrismBridgedVars(root, state);
 
     for (const cb of this.listeners) {
       try {
