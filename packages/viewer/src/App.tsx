@@ -86,7 +86,6 @@ export function App() {
   const [selectedPartUuid, setSelectedPartUuid] = useState<string | null>(null);
   const [lodIndex, setLodIndex] = useState(0);
   const [textureTier, setTextureTier] = useState<TextureQualityTier>('2k');
-  const [refPanelOpen, setRefPanelOpen] = useState(false);
   const [refUrlsById, setRefUrlsById] = useState<Record<string, string>>({});
   const [refIndex, setRefIndex] = useState(0);
   const [followLive, setFollowLive] = useState(true);
@@ -193,7 +192,7 @@ export function App() {
     setTextureWarnings([]);
     setAnim(res.anim);
     setShowFilePicker(false);
-    setRefPanelOpen(false);
+    setActiveDrawer((cur) => (cur === 'refs' ? null : cur));
     showToast('Loaded Optical Calibration Unit MK-II');
   };
 
@@ -212,8 +211,7 @@ export function App() {
     const cached = refUrlsRef.current[ref.id];
     if (cached) {
       if (autoOpenSplit) {
-        setActiveDrawer(null);
-        setRefPanelOpen(true);
+        setActiveDrawer('refs');
       }
       return cached;
     }
@@ -225,8 +223,7 @@ export function App() {
       });
       setRefUrlsById((prev) => ({ ...prev, [ref.id]: res.blobUrl }));
       if (autoOpenSplit) {
-        setActiveDrawer(null);
-        setRefPanelOpen(true);
+        setActiveDrawer('refs');
       }
       return res.blobUrl;
     } catch {
@@ -334,12 +331,12 @@ export function App() {
     const transitionedFromPending = Boolean(prevManifest?.pending && !output.manifest.pending);
     setManifest(output.manifest);
 
-    // Auto-fetch 2D concept reference (and auto-open 2D Ref panel when agent explicitly passed referenceImage!)
+    // Auto-fetch 2D concept reference (and auto-open 2D Ref drawer when agent explicitly passed referenceImage!)
     if (output.manifest.references.length > 0) {
       const shouldAutoSplit = Boolean(output.manifest.autoShowReference) && !output.manifest.pending;
       void ensureReferencePreview(output.manifest, 0, shouldAutoSplit);
     } else if (!isSameLiveReload) {
-      setRefPanelOpen(false);
+      setActiveDrawer((cur) => (cur === 'refs' ? null : cur));
     }
 
     await loadManifestIntoScene(
@@ -486,18 +483,14 @@ export function App() {
         if (applied.parts) setParts(applied.parts);
         if (applied.anim) setAnim(applied.anim);
       },
-      setDrawer: (d: ActiveDrawer) => {
-        if (d) setRefPanelOpen(false);
-        setActiveDrawer(d);
-      },
+      setDrawer: (d: ActiveDrawer) => setActiveDrawer(d),
       setRefSplitDemo: (url: string | null, extraUrls?: Record<string, string>) => {
         if (extraUrls) setRefUrlsById((prev) => ({ ...prev, ...extraUrls }));
         else if (url && manifestRef.current?.references[0]) {
           const id = manifestRef.current.references[0].id;
           setRefUrlsById((prev) => ({ ...prev, [id]: url }));
         }
-        if (url) setActiveDrawer(null);
-        setRefPanelOpen(Boolean(url));
+        setActiveDrawer(url ? 'refs' : null);
       },
       setPinMode: (m: PinMode | null) => setActivePinMode(m),
       showSphereDemo: (x: number, y: number, z: number, r: number) => {
@@ -686,7 +679,7 @@ export function App() {
             const shouldAutoSplit = Boolean(poll.manifest.autoShowReference) && !poll.manifest.pending;
             void ensureReferencePreview(poll.manifest, 0, shouldAutoSplit);
           } else if (!samePath) {
-            setRefPanelOpen(false);
+            setActiveDrawer((cur) => (cur === 'refs' ? null : cur));
           }
 
           await loadManifestIntoScene(
@@ -1145,7 +1138,6 @@ export function App() {
         textureTier={textureTier}
         followLive={followLive}
         refCount={manifest?.references.length ?? 0}
-        refSplitOpen={refPanelOpen}
         onOpenFilePicker={() => {
           setShowFilePicker(true);
           if (capabilities.connected && bridgeRef.current) {
@@ -1167,21 +1159,8 @@ export function App() {
           if (next) lastActivityTsRef.current = Date.now();
           showToast(next ? 'Live Follow ON — auto-syncing with AI builds' : 'Live Follow paused', 1800);
         }}
-        onToggleRefSplit={() => {
-          setRefPanelOpen((cur) => {
-            const next = !cur;
-            if (next) setActiveDrawer(null);
-            return next;
-          });
-        }}
         onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}
-        onToggleDrawer={(d) => {
-          setActiveDrawer((cur) => {
-            const next = cur === d ? null : d;
-            if (next) setRefPanelOpen(false);
-            return next;
-          });
-        }}
+        onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
         onSelectLod={(idx) => {
           if (manifest) void loadManifestIntoScene(manifest, idx, textureTier, true);
         }}
@@ -1423,14 +1402,14 @@ export function App() {
           )}
         </div>
 
-        {/* 2D Concept Reference Gallery & Zoom Panel (Mutually exclusive with Display/Maps/Parts/Pins!) */}
-        {refPanelOpen && manifest && !manifest.pending && bridgeRef.current && (
+        {/* Floating Drawers (ALL 5 tabs float cleanly over the 3D canvas -> ZERO WebGL resize/reload!) */}
+        {activeDrawer === 'refs' && manifest && !manifest.pending && bridgeRef.current && (
           <RefSplitPanel
             manifest={manifest}
             bridge={bridgeRef.current}
             refUrlsById={refUrlsById}
             onCacheRefUrl={(refId, url) => setRefUrlsById((prev) => ({ ...prev, [refId]: url }))}
-            onClose={() => setRefPanelOpen(false)}
+            onClose={() => setActiveDrawer(null)}
           />
         )}
 
@@ -1505,6 +1484,11 @@ export function App() {
             onShowAll={() => {
               if (!sceneRef.current) return;
               setParts(sceneRef.current.explode.showAll());
+              sceneRef.current.markShadowDirty();
+            }}
+            onToggleColliders={(visible) => {
+              if (!sceneRef.current) return;
+              setParts(sceneRef.current.explode.setCollidersVisible(visible));
               sceneRef.current.markShadowDirty();
             }}
             onHoverPart={(uuid) => {

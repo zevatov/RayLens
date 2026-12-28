@@ -647,20 +647,7 @@ html[data-theme="light"] .rl-input {
   border-color: var(--rl-accent);
 }
 
-/* ── Reference Split Pane & 2D Texture Inspector ──────────────────────── */
-.rl-ref-split {
-  width: 38%;
-  min-width: 190px;
-  max-width: 420px;
-  margin: 8px 8px 8px 0;
-  border: 1px solid var(--rl-border-1);
-  border-radius: var(--rl-r-lg);
-  background: var(--rl-bg-elevated);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  z-index: 15;
-}
+/* ── 2D Texture Inspector ─────────────────────────────────────────────── */
 
 .rl-tex-grid {
   display: grid;
@@ -1089,21 +1076,7 @@ html[data-theme="light"] .rl-input {
   color: var(--rl-text-2);
 }
 
-/* ── Responsive Narrow Aux Pane (<= 540px: vertical 2D ref split) ─────── */
-@media (max-width: 540px) {
-  .rl-stage {
-    flex-direction: column;
-  }
-  .rl-ref-split {
-    width: auto;
-    min-width: 0;
-    max-width: none;
-    height: 36%;
-    min-height: 160px;
-    margin: 0 8px 8px 8px;
-  }
-}
-
+/* ── Responsive Narrow Aux Pane (<= 420px) ────────────────────────────── */
 @media (max-width: 420px) {
   .rl-model-btn {
     max-width: 112px;

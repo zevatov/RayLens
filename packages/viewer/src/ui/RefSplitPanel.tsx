@@ -134,7 +134,7 @@ export function RefSplitPanel({
   const activeUrl = activeRef ? refUrlsById[activeRef.id] : null;
 
   return (
-    <aside class="rl-ref-split" aria-label="2D Concept References">
+    <aside class="rl-drawer wide rl-glass-strong" aria-label="2D Concept References">
       <div class="rl-drawer-header">
         <div class="rl-group" style="min-width:0;">
           {activeRef && (

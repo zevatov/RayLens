@@ -10,6 +10,7 @@ interface OutlinerPanelProps {
   onToggleVisible: (uuid: string) => void;
   onSoloPart: (uuid: string) => void;
   onShowAll: () => void;
+  onToggleColliders: (visible: boolean) => void;
   onHoverPart: (uuid: string | null) => void;
   onPinPart: (part: OutlinerPartItem) => void;
   onClose: () => void;
@@ -23,11 +24,15 @@ export function OutlinerPanel({
   onToggleVisible,
   onSoloPart,
   onShowAll,
+  onToggleColliders,
   onHoverPart,
   onPinPart,
   onClose,
 }: OutlinerPanelProps) {
   const [query, setQuery] = useState('');
+  const colliderParts = parts.filter((p) => p.isCollider);
+  const collidersVisible = colliderParts.some((p) => p.visible);
+  const visualCount = parts.length - colliderParts.length;
   const filtered = query.trim()
     ? parts.filter(
         (p) =>
@@ -40,9 +45,19 @@ export function OutlinerPanel({
   return (
     <aside class="rl-drawer rl-glass-strong" aria-label="Parts Outliner & Explode">
       <div class="rl-drawer-header">
-        <span>Parts &amp; Explode ({parts.length})</span>
+        <span>Parts &amp; Explode ({visualCount})</span>
         <div class="rl-group">
-          <button type="button" class="rl-btn" title="Show All Parts" onClick={onShowAll}>
+          {colliderParts.length > 0 && (
+            <button
+              type="button"
+              class={`rl-chip ${collidersVisible ? 'active' : ''}`}
+              title="Toggle hidden physics collider meshes (*_COL / UCX_*)"
+              onClick={() => onToggleColliders(!collidersVisible)}
+            >
+              COL ({colliderParts.length})
+            </button>
+          )}
+          <button type="button" class="rl-btn" title="Show All Visual Parts" onClick={onShowAll}>
             <RotateCcw size={12} /> All
           </button>
           <button type="button" class="rl-btn icon-only" aria-label="Close" onClick={onClose}>
@@ -115,12 +130,19 @@ export function OutlinerPanel({
               </button>
 
               <div style="flex:1;min-width:0;" onClick={() => onHoverPart(part.uuid)}>
-                <div style="font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                  {part.name}
+                <div style="display:flex;align-items:center;gap:5px;min-width:0;">
+                  <span style="font-size:11.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    {part.name}
+                  </span>
+                  {part.isCollider && <span class="rl-pill-tag live">COL</span>}
                 </div>
                 <div class="rl-mono" style="font-size:9.5px;color:var(--rl-text-3);">
                   {part.triangles.toLocaleString()} tris
-                  {part.materialNames[0] ? ` · ${part.materialNames[0]}` : ''}
+                  {part.isCollider
+                    ? ' · Physics Collider (hidden by default)'
+                    : part.materialNames[0]
+                      ? ` · ${part.materialNames[0]}`
+                      : ''}
                 </div>
               </div>
 

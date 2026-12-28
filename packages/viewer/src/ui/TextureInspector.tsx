@@ -177,7 +177,7 @@ export function TextureInspector({
       if (drawnTris >= MAX_UV_TRIS) return;
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
-      if (mesh.userData.__raylensOverlay) return;
+      if (mesh.userData.__raylensOverlay || mesh.userData.__raylensCollider) return;
       const uv = mesh.geometry?.getAttribute('uv');
       if (!uv) return;
       const idx = mesh.geometry.index;

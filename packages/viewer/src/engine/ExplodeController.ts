@@ -8,6 +8,7 @@ export interface OutlinerPartItem {
   materialNames: string[];
   visible: boolean;
   isolated: boolean;
+  isCollider: boolean;
 }
 
 interface ExplodeEntry {
@@ -16,6 +17,7 @@ interface ExplodeEntry {
   worldOffsetDir: THREE.Vector3;
   explodeDistance: number;
   userVisible: boolean;
+  isCollider: boolean;
   triangles: number;
   materialNames: string[];
   hierarchyPath: string;
@@ -94,6 +96,7 @@ export class ExplodeController {
         worldOffsetDir: dir,
         explodeDistance: Math.max(modelDiag * 0.32, distFromCenter * 0.85),
         userVisible: mesh.visible,
+        isCollider: Boolean(mesh.userData.__raylensCollider),
         triangles,
         materialNames: Array.from(new Set(materialNames)),
         hierarchyPath: pathParts.reverse().join('/') || mesh.name || `Mesh_${this.entries.length}`,
@@ -116,6 +119,7 @@ export class ExplodeController {
       materialNames: e.materialNames,
       visible: e.mesh.visible,
       isolated: this.soloUuid === e.mesh.uuid,
+      isCollider: e.isCollider,
     }));
   }
 
@@ -184,8 +188,20 @@ export class ExplodeController {
   public showAll(): OutlinerPartItem[] {
     this.soloUuid = null;
     for (const e of this.entries) {
-      e.userVisible = true;
-      e.mesh.visible = true;
+      // Keep physics colliders hidden on "Show All" visual reset; toggle them explicitly via setCollidersVisible!
+      const vis = !e.isCollider;
+      e.userVisible = vis;
+      e.mesh.visible = vis;
+    }
+    return this.getParts();
+  }
+
+  public setCollidersVisible(visible: boolean): OutlinerPartItem[] {
+    this.soloUuid = null;
+    for (const e of this.entries) {
+      if (!e.isCollider) continue;
+      e.userVisible = visible;
+      e.mesh.visible = visible;
     }
     return this.getParts();
   }

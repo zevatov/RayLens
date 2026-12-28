@@ -13,7 +13,7 @@ import {
 } from 'lucide-preact';
 import type { AssetManifest, PinMode, TextureQualityTier } from '@raylens/shared';
 
-export type ActiveDrawer = null | 'display' | 'textures' | 'parts' | 'pins';
+export type ActiveDrawer = null | 'refs' | 'display' | 'textures' | 'parts' | 'pins';
 
 interface TopBarProps {
   manifest: AssetManifest | null;
@@ -24,10 +24,8 @@ interface TopBarProps {
   textureTier: TextureQualityTier;
   followLive: boolean;
   refCount: number;
-  refSplitOpen: boolean;
   onOpenFilePicker: () => void;
   onToggleFollowLive: () => void;
-  onToggleRefSplit: () => void;
   onTogglePinMode: (mode: PinMode) => void;
   onToggleDrawer: (drawer: Exclude<ActiveDrawer, null>) => void;
   onSelectLod: (idx: number) => void;
@@ -43,10 +41,8 @@ export function TopBar({
   textureTier,
   followLive,
   refCount,
-  refSplitOpen,
   onOpenFilePicker,
   onToggleFollowLive,
-  onToggleRefSplit,
   onTogglePinMode,
   onToggleDrawer,
   onSelectLod,
@@ -158,9 +154,9 @@ export function TopBar({
         {refCount > 0 && (
           <button
             type="button"
-            class={`rl-btn ${refSplitOpen ? 'active' : ''}`}
-            title="Toggle 1:1 2D Concept Reference Split"
-            onClick={onToggleRefSplit}
+            class={`rl-btn ${activeDrawer === 'refs' ? 'active' : ''}`}
+            title="2D Concept References Gallery & Zoom"
+            onClick={() => onToggleDrawer('refs')}
           >
             <Columns2 size={13} />
             <span class="rl-btn-label">Ref</span>

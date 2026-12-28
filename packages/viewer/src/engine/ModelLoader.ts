@@ -35,6 +35,22 @@ export interface InspectorTextureEntry {
   flipY: boolean;
 }
 
+export function isColliderMeshName(name: string): boolean {
+  if (!name) return false;
+  const clean = name.replace(/\.\d{3}$/, '').replace(/_\d+$/, '');
+  return (
+    /(?:^|[_\-\s.])(?:col|collider|collision|colonly|convcol|convcolonly|collisionmesh)$/i.test(clean) ||
+    /^(?:ucx|ubx|usp|ucp|col|collider)[_\-\s.]/i.test(clean)
+  );
+}
+
+function isColliderObject(mesh: THREE.Mesh): boolean {
+  return (
+    isColliderMeshName(mesh.name || '') ||
+    Boolean(mesh.parent?.name && isColliderMeshName(mesh.parent.name))
+  );
+}
+
 export interface LoadedModelBundle {
   root: THREE.Group;
   animations: THREE.AnimationClip[];
@@ -56,6 +72,7 @@ export interface LoadedModelBundle {
   triangles: number;
   vertices: number;
   meshCount: number;
+  colliderCount: number;
   materialCount: number;
   boneCount: number;
 }
@@ -215,6 +232,15 @@ function scoreMaterialMatch(threeMatName: string, bindingName: string): number {
   const ta = tokenizeMatName(threeMatName);
   const tb = tokenizeMatName(bindingName);
   if (ta.length === 0 || tb.length === 0) return 0;
+
+  // Reject cross-slot matches where both names share a project/asset prefix (e.g. Loc2_LH_Glass vs Loc2_LH_Timber)
+  // but their final distinctive material-type token differs completely!
+  const lastA = ta[ta.length - 1];
+  const lastB = tb[tb.length - 1];
+  const lastMatches =
+    lastA === lastB ||
+    (lastA.length >= 4 && lastB.length >= 4 && (lastA.includes(lastB) || lastB.includes(lastA)));
+
   let hits = 0;
   for (const tok of ta) {
     if (tb.some((x) => x === tok || (tok.length >= 4 && x.length >= 4 && (x.includes(tok) || tok.includes(x))))) {
@@ -222,6 +248,9 @@ function scoreMaterialMatch(threeMatName: string, bindingName: string): number {
     }
   }
   if (hits === 0) return 0;
+  if (!lastMatches && ta.length >= 2 && tb.length >= 2) {
+    return 0;
+  }
   const ratio = hits / Math.max(ta.length, tb.length);
   return Math.round(hits * 22 + ratio * 35);
 }
@@ -411,9 +440,11 @@ export class ModelLoader {
     let triangles = 0;
     let vertices = 0;
     let meshCount = 0;
+    let colliderCount = 0;
     const matSet = new Set<THREE.Material>();
     const convertedMatCache = new Map<THREE.Material, THREE.Material>();
     const boneSet = new Set<THREE.Bone>();
+    let sharedColliderMat: THREE.MeshStandardMaterial | null = null;
 
     const isPlaceholderTex = (tex: THREE.Texture | null | undefined): boolean => {
       if (!tex) return true;
@@ -427,17 +458,8 @@ export class ModelLoader {
       }
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
-      meshCount += 1;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-
       const geom = mesh.geometry;
       if (geom) {
-        const pos = geom.getAttribute('position');
-        if (pos) vertices += pos.count;
-        if (geom.index) triangles += Math.floor(geom.index.count / 3);
-        else if (pos) triangles += Math.floor(pos.count / 3);
-
         const uv0 = geom.getAttribute('uv');
         if (uv0 && !geom.getAttribute('uv1')) {
           geom.setAttribute('uv1', uv0);
@@ -445,6 +467,43 @@ export class ModelLoader {
         if (!geom.getAttribute('normal')) {
           geom.computeVertexNormals();
         }
+      }
+
+      // Game-engine physics collider meshes (*_COL, *_Collider, UCX_*, UBX_*, *-col, etc.):
+      // Hide by default so they never cover the visual model, and give them a clean green collision hull shader when toggled ON!
+      if (isColliderObject(mesh)) {
+        colliderCount += 1;
+        mesh.userData.__raylensCollider = true;
+        mesh.visible = false;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        if (!sharedColliderMat) {
+          sharedColliderMat = new THREE.MeshStandardMaterial({
+            name: 'RayLens_ColliderHull',
+            color: 0x22c55e,
+            emissive: 0x16a34a,
+            emissiveIntensity: 0.25,
+            roughness: 0.65,
+            metalness: 0.05,
+            transparent: true,
+            opacity: 0.28,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+        }
+        mesh.material = sharedColliderMat;
+        return;
+      }
+
+      meshCount += 1;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      if (geom) {
+        const pos = geom.getAttribute('position');
+        if (pos) vertices += pos.count;
+        if (geom.index) triangles += Math.floor(geom.index.count / 3);
+        else if (pos) triangles += Math.floor(pos.count / 3);
       }
 
       const convertMat = (m: THREE.Material): THREE.Material => {
@@ -497,7 +556,18 @@ export class ModelLoader {
     });
 
     rawScene.updateMatrixWorld(true);
-    const rawBounds = new THREE.Box3().setFromObject(rawScene);
+    // Compute visual bounds excluding hidden physics collider meshes (fallback to full scene if only colliders exist)
+    const rawBounds = new THREE.Box3();
+    rawScene.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const m = obj as THREE.Mesh;
+      if (m.userData.__raylensCollider) return;
+      rawBounds.expandByObject(m);
+    });
+    if (rawBounds.isEmpty()) {
+      rawBounds.setFromObject(rawScene);
+    }
+
     const offset = new THREE.Vector3();
     if (!rawBounds.isEmpty()) {
       const center = new THREE.Vector3();
@@ -507,7 +577,16 @@ export class ModelLoader {
       rawScene.updateMatrixWorld(true);
     }
 
-    const bounds = new THREE.Box3().setFromObject(root);
+    const bounds = new THREE.Box3();
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const m = obj as THREE.Mesh;
+      if (m.userData.__raylensCollider) return;
+      bounds.expandByObject(m);
+    });
+    if (bounds.isEmpty()) {
+      bounds.setFromObject(root);
+    }
     const materialMeta = new Map<
       string,
       {
@@ -544,6 +623,7 @@ export class ModelLoader {
       triangles,
       vertices,
       meshCount,
+      colliderCount,
       materialCount: matSet.size,
       boneCount: boneSet.size,
     };
@@ -554,6 +634,7 @@ export class ModelLoader {
     const seenUuid = new Set<string>();
     root.traverse((obj) => {
       if (!(obj as THREE.Mesh).isMesh) return;
+      if ((obj as THREE.Mesh).userData.__raylensCollider) return;
       const m = (obj as THREE.Mesh).material;
       const list = Array.isArray(m) ? m : [m];
       for (const mat of list) {
@@ -913,9 +994,11 @@ export class ModelLoader {
           assignments.set(mat, manifest.materials[0]);
           continue;
         }
+        const matIsGlass = /glass|window|windshield|canopy/i.test(mat.name);
         let best: ResolvedMaterialBinding | null = null;
         let bestScore = 0;
         for (const b of manifest.materials) {
+          if (matIsGlass && !/glass|window|windshield|canopy/i.test(b.name)) continue;
           const s = scoreMaterialMatch(mat.name, b.name);
           if (s > bestScore) {
             bestScore = s;
@@ -925,11 +1008,12 @@ export class ModelLoader {
         if (best && bestScore >= 40) {
           assignments.set(mat, best);
         } else if (
+          !matIsGlass &&
           manifest.materials.length === 1 &&
           /^(?:material|default|lambert|phong|standard|mesh|tripo|meshy|pbr)/i.test(mat.name || 'material')
         ) {
           assignments.set(mat, manifest.materials[0]);
-        } else if (/glass|window|windshield|canopy/i.test(mat.name)) {
+        } else if (matIsGlass) {
           mat.roughness = 0.08;
           mat.metalness = 0.15;
           if (mat.color.r > 0.7 && mat.color.g > 0.7 && mat.color.b > 0.7) {
