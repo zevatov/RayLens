@@ -27,12 +27,29 @@ export function HudOverlay({ stats, hasAnimBar, toast, liveStage, onCameraPreset
 
       {stats && (
         <div class={`rl-stats-pill rl-glass ${hasAnimBar ? 'lifted' : ''}`}>
-          <span>{stats.triangles.toLocaleString()} tris</span>
-          <span>{stats.vertices.toLocaleString()} verts</span>
-          <span>{stats.meshes} parts</span>
-          <span>{stats.materials} mats</span>
-          <span>
-            {stats.widthM.toFixed(2)}×{stats.heightM.toFixed(2)}×{stats.depthM.toFixed(2)} m
+          <span class="rl-stat" title="Triangles">
+            <strong>{stats.triangles.toLocaleString('en-US')}</strong>
+            <em>tris</em>
+          </span>
+          <span class="rl-stat" title="Vertices">
+            <strong>{stats.vertices.toLocaleString('en-US')}</strong>
+            <em>verts</em>
+          </span>
+          <span class="rl-stat" title="Sub-meshes / Parts">
+            <strong>{stats.meshes}</strong>
+            <em>parts</em>
+          </span>
+          <span class="rl-stat" title="Materials">
+            <strong>{stats.materials}</strong>
+            <em>mats</em>
+          </span>
+          <span class="rl-stat rl-stat-dims" title="Width × Height × Depth (meters)">
+            <strong>{stats.widthM.toFixed(2)}</strong>
+            <em class="rl-dim-x">×</em>
+            <strong>{stats.heightM.toFixed(2)}</strong>
+            <em class="rl-dim-x">×</em>
+            <strong>{stats.depthM.toFixed(2)}</strong>
+            <em>m</em>
           </span>
         </div>
       )}
@@ -42,6 +59,8 @@ export function HudOverlay({ stats, hasAnimBar, toast, liveStage, onCameraPreset
         class={`rl-gizmo rl-glass ${hasAnimBar ? 'lifted' : ''}`}
         role="group"
         aria-label="Camera Orientation Presets"
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
       >
         <div class="rl-gizmo-grid">
           <button type="button" class="rl-gizmo-btn" title="Top View" onClick={() => onCameraPreset('top')}>
@@ -56,7 +75,7 @@ export function HudOverlay({ stats, hasAnimBar, toast, liveStage, onCameraPreset
           <button type="button" class="rl-gizmo-btn" title="Left View" onClick={() => onCameraPreset('left')}>
             L
           </button>
-          <button type="button" class="rl-gizmo-btn" title="Reset View [R]" onClick={() => onCameraPreset('reset')}>
+          <button type="button" class="rl-gizmo-btn rl-gizmo-center" title="Reset View [R]" onClick={() => onCameraPreset('reset')}>
             ●
           </button>
           <button type="button" class="rl-gizmo-btn" title="Right View" onClick={() => onCameraPreset('right')}>

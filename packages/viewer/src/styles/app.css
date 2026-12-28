@@ -64,12 +64,11 @@ body {
   cursor: crosshair;
 }
 
-/* ── Top HUD Bar (Adapts cleanly down to 332px aux_pane) ──────────────── */
+/* ── Top HUD Bar (Non-overlapping chrome header, adapts down to 332px) ── */
 .rl-topbar {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  position: relative;
+  flex-shrink: 0;
+  margin: 8px 8px 0 8px;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -205,12 +204,12 @@ body {
   line-height: 1.35;
 }
 
-/* ── Floating Drawers (Right Panel) ───────────────────────────────────── */
+/* ── Floating Drawers (Right Panel inside .rl-stage, below TopBar) ────── */
 .rl-drawer {
   position: absolute;
-  top: 52px;
+  top: 8px;
   right: 8px;
-  bottom: 52px;
+  bottom: 12px;
   width: min(320px, calc(100% - 16px));
   z-index: 25;
   border-radius: var(--rl-r-lg);
@@ -312,22 +311,62 @@ body {
   font-size: 10.5px;
 }
 
-/* ── Bottom HUD: Stats, Live-Reload Toast, Animation Bar, Gizmo ───────── */
+/* ── Bottom HUD: Segmented Stats, Live-Reload Toast, Animation Bar, Gizmo ─ */
 .rl-stats-pill {
   position: absolute;
   left: 8px;
   bottom: 8px;
   z-index: 15;
-  padding: 4px 9px;
+  padding: 4px;
   border-radius: var(--rl-r-md);
   font-family: var(--rl-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 10.5px;
   color: var(--rl-text-2);
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-wrap: wrap;
-  max-width: calc(100% - 92px);
+  max-width: calc(100% - 96px);
+  pointer-events: auto;
+}
+
+.rl-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--rl-border-1);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+html[data-theme="light"] .rl-stat {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.rl-stat strong {
+  color: var(--rl-text-1);
+  font-weight: 600;
+}
+
+.rl-stat em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--rl-text-3);
+  letter-spacing: 0.01em;
+}
+
+.rl-stat-dims {
+  background: color-mix(in srgb, var(--rl-accent) 9%, transparent);
+  border-color: color-mix(in srgb, var(--rl-accent) 26%, var(--rl-border-1));
+}
+
+.rl-stat-dims .rl-dim-x {
+  margin: 0 1px;
+  opacity: 0.7;
 }
 
 .rl-stats-pill.lifted {
@@ -362,7 +401,7 @@ body {
 
 .rl-toast {
   position: absolute;
-  top: 52px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
@@ -390,7 +429,7 @@ body {
 
 .rl-live-pill {
   position: absolute;
-  top: 52px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 38;
@@ -468,46 +507,61 @@ html[data-motion="reduced"] .rl-live-dot {
   color: var(--rl-warning);
 }
 
-/* ── 3D Axis Gizmo ────────────────────────────────────────────────────── */
+/* ── 3D Axis Gizmo (Rounded-square dock — zero corner overflow!) ───────── */
 .rl-gizmo {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
+  right: 8px;
+  bottom: 8px;
   z-index: 16;
-  width: 66px;
-  height: 66px;
-  border-radius: 50%;
+  padding: 5px;
+  border-radius: var(--rl-r-lg);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .rl-gizmo.lifted {
-  bottom: 60px;
+  bottom: 58px;
 }
 
 .rl-gizmo-grid {
   display: grid;
-  grid-template-columns: repeat(3, 18px);
-  gap: 2px;
+  grid-template-columns: repeat(3, 20px);
+  gap: 3px;
 }
 
 .rl-gizmo-btn {
-  width: 18px;
-  height: 18px;
-  border: 0;
-  border-radius: 4px;
+  width: 20px;
+  height: 20px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   font-family: var(--rl-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--rl-text-1);
   padding: 0;
+  transition: background var(--rl-trans-fast), border-color var(--rl-trans-fast), color var(--rl-trans-fast);
+}
+
+html[data-theme="light"] .rl-gizmo-btn {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.rl-gizmo-btn.rl-gizmo-center {
+  background: var(--rl-accent-soft);
+  border-color: var(--rl-accent-border);
+  color: var(--rl-accent);
 }
 
 .rl-gizmo-btn:hover {
   background: var(--rl-accent);
+  border-color: var(--rl-accent);
   color: var(--rl-accent-fg);
 }
 
@@ -596,12 +650,15 @@ html[data-theme="light"] .rl-input {
 /* ── Reference Split Pane & 2D Texture Inspector ──────────────────────── */
 .rl-ref-split {
   width: 38%;
-  min-width: 170px;
+  min-width: 190px;
   max-width: 420px;
-  border-left: 1px solid var(--rl-border-1);
+  margin: 8px 8px 8px 0;
+  border: 1px solid var(--rl-border-1);
+  border-radius: var(--rl-r-lg);
   background: var(--rl-bg-elevated);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   z-index: 15;
 }
 
@@ -779,7 +836,7 @@ html[data-theme="light"] .rl-input {
 
 .rl-pending-stage {
   position: absolute;
-  inset: 52px 12px 44px 12px;
+  inset: 12px;
   z-index: 14;
   display: flex;
   align-items: center;
@@ -841,13 +898,12 @@ html[data-theme="light"] .rl-input {
     flex-direction: column;
   }
   .rl-ref-split {
-    width: 100%;
+    width: auto;
     min-width: 0;
     max-width: none;
     height: 36%;
     min-height: 160px;
-    border-left: 0;
-    border-top: 1px solid var(--rl-border-1);
+    margin: 0 8px 8px 8px;
   }
 }
 

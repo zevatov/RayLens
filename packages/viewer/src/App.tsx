@@ -480,6 +480,7 @@ export function App() {
         if (applied.anim) setAnim(applied.anim);
       },
       setDrawer: (d: ActiveDrawer) => setActiveDrawer(d),
+      setRefSplitDemo: (url: string | null) => setRefSplitUrl(url),
       setPinMode: (m: PinMode | null) => setActivePinMode(m),
       showSphereDemo: (x: number, y: number, z: number, r: number) => {
         sm.picker.setBrushRadius(r);
@@ -1116,8 +1117,57 @@ export function App() {
 
   return (
     <div class="rl-root">
+      {/* Top Glass Bar (Non-overlapping chrome header so 2D Ref Split & Drawers never clip under it) */}
+      <TopBar
+        manifest={manifest}
+        activePinMode={activePinMode}
+        activeDrawer={activeDrawer}
+        openPinCount={openPinCount}
+        lodIndex={lodIndex}
+        textureTier={textureTier}
+        followLive={followLive}
+        refCount={manifest?.references.length ?? 0}
+        refSplitOpen={Boolean(refSplitUrl)}
+        onOpenFilePicker={() => {
+          setShowFilePicker(true);
+          if (capabilities.connected && bridgeRef.current) {
+            void bridgeRef.current
+              .listWorkspaceFiles()
+              .then((res) => {
+                setRecentModels(res.models || []);
+                setProjectRecentModels(res.projectRecentModels || []);
+                setAllRecentModels(res.allRecentModels || []);
+                setWorkspaceRoot(res.workspaceRoot || '');
+                setActiveProjectRoot(res.activeProjectRoot || res.workspaceRoot || '');
+              })
+              .catch(() => {});
+          }
+        }}
+        onToggleFollowLive={() => {
+          const next = !followLive;
+          setFollowLive(next);
+          if (next) lastActivityTsRef.current = Date.now();
+          showToast(next ? 'Live Follow ON — auto-syncing with AI builds' : 'Live Follow paused', 1800);
+        }}
+        onToggleRefSplit={() => {
+          if (refSplitUrl) {
+            setRefSplitUrl(null);
+          } else if (manifest && manifest.references.length > 0) {
+            void ensureReferencePreview(manifest, refIndex, true);
+          }
+        }}
+        onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}
+        onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
+        onSelectLod={(idx) => {
+          if (manifest) void loadManifestIntoScene(manifest, idx, textureTier, true);
+        }}
+        onChangeTextureTier={(t) => {
+          if (manifest) void loadManifestIntoScene(manifest, lodIndex, t, true);
+        }}
+      />
+
       <div class="rl-stage">
-        {/* Main 3D WebGL Canvas Stage */}
+        {/* Main 3D WebGL Canvas Stage (owns HUD, Gizmo, AnimBar & Pin Composer so they never cover 2D Ref split) */}
         <div
           ref={stageRef}
           class={`rl-canvas-wrap ${activePinMode ? 'pin-mode-active' : ''}`}
@@ -1207,9 +1257,149 @@ export function App() {
               </div>
             </div>
           )}
+
+          {/* Auto-appearing Animation & Skeleton Player */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+          >
+            <AnimBar
+              anim={anim}
+              onSelectClip={(idx) => {
+                sceneRef.current?.animRig.selectClip(idx, anim.playing);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+                sceneRef.current?.markShadowDirty();
+              }}
+              onTogglePlay={() => {
+                sceneRef.current?.animRig.setPlaying(!anim.playing);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+                sceneRef.current?.markShadowDirty();
+              }}
+              onSeek={(t) => {
+                sceneRef.current?.animRig.seek(t);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+                sceneRef.current?.markShadowDirty();
+              }}
+              onSetSpeed={(s) => {
+                sceneRef.current?.animRig.setSpeed(s);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+              }}
+              onToggleLoop={() => {
+                const next = anim.loopMode === 'repeat' ? 'pingpong' : 'repeat';
+                sceneRef.current?.animRig.setLoopMode(next);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+              }}
+              onBindPose={() => {
+                sceneRef.current?.animRig.resetToBindPose();
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+                sceneRef.current?.markShadowDirty();
+              }}
+              onToggleSkeleton={() => {
+                sceneRef.current?.animRig.setSkeletonVisible(!anim.skeletonVisible);
+                if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
+                sceneRef.current?.markDirty();
+              }}
+            />
+          </div>
+
+          {/* Bottom Stats + Orientation Gizmo + Live Sync Pill + Toast */}
+          <HudOverlay
+            stats={stats}
+            hasAnimBar={anim.hasRigOrAnim}
+            toast={toast}
+            liveStage={liveStage}
+            onCameraPreset={(p: CameraPresetName) => sceneRef.current?.setCameraPreset(p, true)}
+          />
+
+          {/* Pin Composer Popover */}
+          {pendingPin && (
+            <div
+              class="rl-pin-composer rl-glass-strong"
+              role="dialog"
+              aria-label="New Review Pin"
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+            >
+              <div class="rl-row">
+                <span style="font-weight:700;">
+                  New {pendingPin.mode.toUpperCase()} Pin ·{' '}
+                  {pendingPin.hit?.objectName || pendingPin.part?.name || 'Area'}
+                </span>
+                <button type="button" class="rl-btn icon-only" onClick={() => setPendingPin(null)}>
+                  <X size={14} />
+                </button>
+              </div>
+
+              {pendingPin.hit?.uvHit.hasBaseColorPixel && (
+                <div class="rl-mono" style="font-size:10px;color:var(--rl-text-3);">
+                  PIL ({pendingPin.hit.uvHit.baseColorPixelTopLeft.x},{' '}
+                  {pendingPin.hit.uvHit.baseColorPixelTopLeft.y}) /{' '}
+                  {pendingPin.hit.uvHit.baseColorSize.x}×{pendingPin.hit.uvHit.baseColorSize.y} · ~
+                  {Math.round(pendingPin.hit.uvHit.texelsPerMeter)} px/m
+                  {pendingPin.mode === 'sphere'
+                    ? ` · r=${sceneRef.current?.picker.getBrushRadius().toFixed(3)}m`
+                    : ''}
+                </div>
+              )}
+
+              <textarea
+                class="rl-textarea"
+                rows={2}
+                placeholder="Describe what to fix (Enter to save)…"
+                value={draftNote}
+                autoFocus
+                onInput={(e) => setDraftNote((e.target as HTMLTextAreaElement).value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleCommitPin();
+                  }
+                }}
+              />
+
+              <div class="rl-chip-grid">
+                {ALL_TAGS.map((tag) => {
+                  const active = draftTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      class={`rl-chip ${active ? 'active' : ''}`}
+                      onClick={() =>
+                        setDraftTags((prev) =>
+                          active ? prev.filter((t) => t !== tag) : [...prev, tag]
+                        )
+                      }
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div class="rl-row" style="justify-content:flex-end;">
+                <button type="button" class="rl-btn" onClick={() => setPendingPin(null)}>
+                  Cancel
+                </button>
+                <button type="button" class="rl-btn primary" onClick={() => void handleCommitPin()}>
+                  Save Pin
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Loading Progress Pill */}
+          {loadingStage && (
+            <div class="rl-loader-bar rl-glass-strong">
+              <div style="font-size:11.5px;font-weight:600;">{loadingStage}</div>
+              <div class="rl-progress-track">
+                <div class="rl-progress-fill" style={`width:${Math.max(4, Math.min(100, loadingPct))}%`} />
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* 1:1 2D Concept Reference Split Pane (Auto-opened when referenceImage is passed, or 1-click from TopBar Ref!) */}
+        {/* 1:1 2D Concept Reference Split Pane (Clean sibling below TopBar, never overlaps Gizmo or TopBar!) */}
         {refSplitUrl && !manifest?.pending && (
           <div class="rl-ref-split">
             <div class="rl-drawer-header">
@@ -1254,324 +1444,146 @@ export function App() {
             </div>
           </div>
         )}
-      </div>
 
-      {/* Top Glass Bar */}
-      <TopBar
-        manifest={manifest}
-        activePinMode={activePinMode}
-        activeDrawer={activeDrawer}
-        openPinCount={openPinCount}
-        lodIndex={lodIndex}
-        textureTier={textureTier}
-        followLive={followLive}
-        refCount={manifest?.references.length ?? 0}
-        refSplitOpen={Boolean(refSplitUrl)}
-        onOpenFilePicker={() => {
-          setShowFilePicker(true);
-          if (capabilities.connected && bridgeRef.current) {
-            void bridgeRef.current
-              .listWorkspaceFiles()
-              .then((res) => {
-                setRecentModels(res.models || []);
-                setProjectRecentModels(res.projectRecentModels || []);
-                setAllRecentModels(res.allRecentModels || []);
-                setWorkspaceRoot(res.workspaceRoot || '');
-                setActiveProjectRoot(res.activeProjectRoot || res.workspaceRoot || '');
-              })
-              .catch(() => {});
-          }
-        }}
-        onToggleFollowLive={() => {
-          const next = !followLive;
-          setFollowLive(next);
-          if (next) lastActivityTsRef.current = Date.now();
-          showToast(next ? 'Live Follow ON — auto-syncing with AI builds' : 'Live Follow paused', 1800);
-        }}
-        onToggleRefSplit={() => {
-          if (refSplitUrl) {
-            setRefSplitUrl(null);
-          } else if (manifest && manifest.references.length > 0) {
-            void ensureReferencePreview(manifest, refIndex, true);
-          }
-        }}
-        onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}
-        onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
-        onSelectLod={(idx) => {
-          if (manifest) void loadManifestIntoScene(manifest, idx, textureTier, true);
-        }}
-        onChangeTextureTier={(t) => {
-          if (manifest) void loadManifestIntoScene(manifest, lodIndex, t, true);
-        }}
-      />
-
-      {/* Drawers */}
-      {activeDrawer === 'display' && (
-        <DisplayDrawer
-          display={display}
-          lighting={lighting}
-          helpers={helpers}
-          prismDetected={prismDetected}
-          themeOverride={themeOverride}
-          onChangeThemeOverride={(mode) => {
-            themeRef.current?.setUserOverride(mode);
-            setThemeOverride(mode);
-          }}
-          onUpdateDisplay={updateDisplay}
-          onUpdateLighting={updateLighting}
-          onUpdateHelpers={updateHelpers}
-          onClose={() => setActiveDrawer(null)}
-        />
-      )}
-
-      {activeDrawer === 'textures' && bridgeRef.current && (
-        <TextureInspector
-          manifest={manifest}
-          bundle={sceneRef.current?.getBundle() ?? null}
-          textures={textures}
-          warnings={textureWarnings}
-          pins={pins}
-          bridge={bridgeRef.current}
-          refSplitUrl={refSplitUrl}
-          onApplyMaterialBinding={async (binding: ResolvedMaterialBinding) => {
-            if (!sceneRef.current || !manifest || !bridgeRef.current) return;
-            const updated = await sceneRef.current.applyManualMaterialBinding(
-              binding,
-              manifest,
-              bridgeRef.current,
-              textureTierRef.current
-            );
-            setTextures(updated);
-            flashLiveStage({
-              status: 'synced',
-              label: `Applied ${binding.name} textures`,
-              kind: 'texture',
-              updatedAt: Date.now(),
-            });
-          }}
-          onToggleRefSplit={setRefSplitUrl}
-          onFocusPin={handleFocusPin}
-          onClose={() => setActiveDrawer(null)}
-        />
-      )}
-
-      {activeDrawer === 'parts' && (
-        <OutlinerPanel
-          parts={parts}
-          explode={explode}
-          selectedPartUuid={selectedPartUuid}
-          onExplodeChange={(v) => {
-            setExplode(v);
-            sceneRef.current?.explode.setExplode(v);
-            sceneRef.current?.markShadowDirty();
-          }}
-          onToggleVisible={(uuid) => {
-            if (!sceneRef.current) return;
-            setParts(sceneRef.current.explode.toggleVisibility(uuid));
-            sceneRef.current.markShadowDirty();
-          }}
-          onSoloPart={(uuid) => {
-            if (!sceneRef.current) return;
-            setParts(sceneRef.current.explode.setSolo(uuid));
-            sceneRef.current.markShadowDirty();
-          }}
-          onShowAll={() => {
-            if (!sceneRef.current) return;
-            setParts(sceneRef.current.explode.showAll());
-            sceneRef.current.markShadowDirty();
-          }}
-          onHoverPart={(uuid) => {
-            setSelectedPartUuid(uuid);
-            sceneRef.current?.explode.highlightPart(uuid);
-            sceneRef.current?.markDirty();
-          }}
-          onPinPart={(part) => {
-            const sm = sceneRef.current;
-            if (!sm) return;
-            sm.explode.highlightPart(part.uuid);
-            const beforePngBase64 = sm.captureCanvasPngBase64();
-            setPendingPin({
-              mode: 'part',
-              part,
-              screenPoint: { x: 0, y: 0 },
-              normalizedScreenPoint: { x: 0.5, y: 0.5 },
-              beforePngBase64,
-            });
-            setDraftNote('');
-            setDraftTags(['geometry']);
-          }}
-          onClose={() => setActiveDrawer(null)}
-        />
-      )}
-
-      {activeDrawer === 'pins' && bridgeRef.current && (
-        <PinDrawer
-          manifest={manifest}
-          pins={pins}
-          capabilities={capabilities}
-          bridge={bridgeRef.current}
-          onFocusPin={handleFocusPin}
-          onUpdateStatus={async (pinId, status) => {
-            if (capabilities.connected && bridgeRef.current) {
-              const res = await bridgeRef.current.updatePin(pinId, { status });
-              pollRevRef.current.pinsRev = res.pinsRevision;
-            }
-            setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, status } : p)));
-          }}
-          onDeletePin={async (pinId) => {
-            if (capabilities.connected && bridgeRef.current) {
-              const res = await bridgeRef.current.updatePin(pinId, { delete: true });
-              pollRevRef.current.pinsRev = res.pinsRevision;
-            }
-            setPins((prev) => prev.filter((p) => p.id !== pinId));
-          }}
-          onVerifyPin={handleVerifyPin}
-          onAttachContext={async () => {
-            const ok = await bridgeRef.current?.attachPinsContext(
-              pins,
-              manifest?.relPath || 'DemoProbe'
-            );
-            showToast(ok ? 'Attached open pins to next chat message' : 'Host does not support context attach');
-          }}
-          onSendToAgent={async () => {
-            const ok = await bridgeRef.current?.sendPinsToAgent(
-              pins,
-              manifest?.relPath || 'DemoProbe'
-            );
-            showToast(ok ? 'Sent open pins to AI agent' : 'Host does not support sendMessage');
-          }}
-          onClose={() => setActiveDrawer(null)}
-        />
-      )}
-
-      {/* Auto-appearing Animation & Skeleton Player */}
-      <AnimBar
-        anim={anim}
-        onSelectClip={(idx) => {
-          sceneRef.current?.animRig.selectClip(idx, anim.playing);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markShadowDirty();
-        }}
-        onTogglePlay={() => {
-          sceneRef.current?.animRig.setPlaying(!anim.playing);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markShadowDirty();
-        }}
-        onSeek={(t) => {
-          sceneRef.current?.animRig.seek(t);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markShadowDirty();
-        }}
-        onSetSpeed={(s) => {
-          sceneRef.current?.animRig.setSpeed(s);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-        }}
-        onToggleLoop={() => {
-          const next = anim.loopMode === 'repeat' ? 'pingpong' : 'repeat';
-          sceneRef.current?.animRig.setLoopMode(next);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-        }}
-        onBindPose={() => {
-          sceneRef.current?.animRig.resetToBindPose();
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markShadowDirty();
-        }}
-        onToggleSkeleton={() => {
-          sceneRef.current?.animRig.setSkeletonVisible(!anim.skeletonVisible);
-          if (sceneRef.current) setAnim(sceneRef.current.animRig.getState());
-          sceneRef.current?.markDirty();
-        }}
-      />
-
-      {/* Bottom Stats + Orientation Gizmo + Live Sync Pill + Toast */}
-      <HudOverlay
-        stats={stats}
-        hasAnimBar={anim.hasRigOrAnim}
-        toast={toast}
-        liveStage={liveStage}
-        onCameraPreset={(p: CameraPresetName) => sceneRef.current?.setCameraPreset(p, true)}
-      />
-
-      {/* Pin Composer Popover */}
-      {pendingPin && (
-        <div class="rl-pin-composer rl-glass-strong" role="dialog" aria-label="New Review Pin">
-          <div class="rl-row">
-            <span style="font-weight:700;">
-              New {pendingPin.mode.toUpperCase()} Pin ·{' '}
-              {pendingPin.hit?.objectName || pendingPin.part?.name || 'Area'}
-            </span>
-            <button type="button" class="rl-btn icon-only" onClick={() => setPendingPin(null)}>
-              <X size={14} />
-            </button>
-          </div>
-
-          {pendingPin.hit?.uvHit.hasBaseColorPixel && (
-            <div class="rl-mono" style="font-size:10px;color:var(--rl-text-3);">
-              PIL ({pendingPin.hit.uvHit.baseColorPixelTopLeft.x},{' '}
-              {pendingPin.hit.uvHit.baseColorPixelTopLeft.y}) /{' '}
-              {pendingPin.hit.uvHit.baseColorSize.x}×{pendingPin.hit.uvHit.baseColorSize.y} · ~
-              {Math.round(pendingPin.hit.uvHit.texelsPerMeter)} px/m
-              {pendingPin.mode === 'sphere'
-                ? ` · r=${sceneRef.current?.picker.getBrushRadius().toFixed(3)}m`
-                : ''}
-            </div>
-          )}
-
-          <textarea
-            class="rl-textarea"
-            rows={2}
-            placeholder="Describe what to fix (Enter to save)…"
-            value={draftNote}
-            autoFocus
-            onInput={(e) => setDraftNote((e.target as HTMLTextAreaElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleCommitPin();
-              }
+        {/* Drawers (Positioned cleanly inside .rl-stage below TopBar) */}
+        {activeDrawer === 'display' && (
+          <DisplayDrawer
+            display={display}
+            lighting={lighting}
+            helpers={helpers}
+            prismDetected={prismDetected}
+            themeOverride={themeOverride}
+            onChangeThemeOverride={(mode) => {
+              themeRef.current?.setUserOverride(mode);
+              setThemeOverride(mode);
             }}
+            onUpdateDisplay={updateDisplay}
+            onUpdateLighting={updateLighting}
+            onUpdateHelpers={updateHelpers}
+            onClose={() => setActiveDrawer(null)}
           />
+        )}
 
-          <div class="rl-chip-grid">
-            {ALL_TAGS.map((tag) => {
-              const active = draftTags.includes(tag);
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  class={`rl-chip ${active ? 'active' : ''}`}
-                  onClick={() =>
-                    setDraftTags((prev) =>
-                      active ? prev.filter((t) => t !== tag) : [...prev, tag]
-                    )
-                  }
-                >
-                  {tag}
-                </button>
+        {activeDrawer === 'textures' && bridgeRef.current && (
+          <TextureInspector
+            manifest={manifest}
+            bundle={sceneRef.current?.getBundle() ?? null}
+            textures={textures}
+            warnings={textureWarnings}
+            pins={pins}
+            bridge={bridgeRef.current}
+            refSplitUrl={refSplitUrl}
+            onApplyMaterialBinding={async (binding: ResolvedMaterialBinding) => {
+              if (!sceneRef.current || !manifest || !bridgeRef.current) return;
+              const updated = await sceneRef.current.applyManualMaterialBinding(
+                binding,
+                manifest,
+                bridgeRef.current,
+                textureTierRef.current
               );
-            })}
-          </div>
+              setTextures(updated);
+              flashLiveStage({
+                status: 'synced',
+                label: `Applied ${binding.name} textures`,
+                kind: 'texture',
+                updatedAt: Date.now(),
+              });
+            }}
+            onToggleRefSplit={setRefSplitUrl}
+            onFocusPin={handleFocusPin}
+            onClose={() => setActiveDrawer(null)}
+          />
+        )}
 
-          <div class="rl-row" style="justify-content:flex-end;">
-            <button type="button" class="rl-btn" onClick={() => setPendingPin(null)}>
-              Cancel
-            </button>
-            <button type="button" class="rl-btn primary" onClick={() => void handleCommitPin()}>
-              Save Pin
-            </button>
-          </div>
-        </div>
-      )}
+        {activeDrawer === 'parts' && (
+          <OutlinerPanel
+            parts={parts}
+            explode={explode}
+            selectedPartUuid={selectedPartUuid}
+            onExplodeChange={(v) => {
+              setExplode(v);
+              sceneRef.current?.explode.setExplode(v);
+              sceneRef.current?.markShadowDirty();
+            }}
+            onToggleVisible={(uuid) => {
+              if (!sceneRef.current) return;
+              setParts(sceneRef.current.explode.toggleVisibility(uuid));
+              sceneRef.current.markShadowDirty();
+            }}
+            onSoloPart={(uuid) => {
+              if (!sceneRef.current) return;
+              setParts(sceneRef.current.explode.setSolo(uuid));
+              sceneRef.current.markShadowDirty();
+            }}
+            onShowAll={() => {
+              if (!sceneRef.current) return;
+              setParts(sceneRef.current.explode.showAll());
+              sceneRef.current.markShadowDirty();
+            }}
+            onHoverPart={(uuid) => {
+              setSelectedPartUuid(uuid);
+              sceneRef.current?.explode.highlightPart(uuid);
+              sceneRef.current?.markDirty();
+            }}
+            onPinPart={(part) => {
+              const sm = sceneRef.current;
+              if (!sm) return;
+              sm.explode.highlightPart(part.uuid);
+              const beforePngBase64 = sm.captureCanvasPngBase64();
+              setPendingPin({
+                mode: 'part',
+                part,
+                screenPoint: { x: 0, y: 0 },
+                normalizedScreenPoint: { x: 0.5, y: 0.5 },
+                beforePngBase64,
+              });
+              setDraftNote('');
+              setDraftTags(['geometry']);
+            }}
+            onClose={() => setActiveDrawer(null)}
+          />
+        )}
 
-      {/* Loading Progress Pill */}
-      {loadingStage && (
-        <div class="rl-loader-bar rl-glass-strong">
-          <div style="font-size:11.5px;font-weight:600;">{loadingStage}</div>
-          <div class="rl-progress-track">
-            <div class="rl-progress-fill" style={`width:${Math.max(4, Math.min(100, loadingPct))}%`} />
-          </div>
-        </div>
-      )}
+        {activeDrawer === 'pins' && bridgeRef.current && (
+          <PinDrawer
+            manifest={manifest}
+            pins={pins}
+            capabilities={capabilities}
+            bridge={bridgeRef.current}
+            onFocusPin={handleFocusPin}
+            onUpdateStatus={async (pinId, status) => {
+              if (capabilities.connected && bridgeRef.current) {
+                const res = await bridgeRef.current.updatePin(pinId, { status });
+                pollRevRef.current.pinsRev = res.pinsRevision;
+              }
+              setPins((prev) => prev.map((p) => (p.id === pinId ? { ...p, status } : p)));
+            }}
+            onDeletePin={async (pinId) => {
+              if (capabilities.connected && bridgeRef.current) {
+                const res = await bridgeRef.current.updatePin(pinId, { delete: true });
+                pollRevRef.current.pinsRev = res.pinsRevision;
+              }
+              setPins((prev) => prev.filter((p) => p.id !== pinId));
+            }}
+            onVerifyPin={handleVerifyPin}
+            onAttachContext={async () => {
+              const ok = await bridgeRef.current?.attachPinsContext(
+                pins,
+                manifest?.relPath || 'DemoProbe'
+              );
+              showToast(ok ? 'Attached open pins to next chat message' : 'Host does not support context attach');
+            }}
+            onSendToAgent={async () => {
+              const ok = await bridgeRef.current?.sendPinsToAgent(
+                pins,
+                manifest?.relPath || 'DemoProbe'
+              );
+              showToast(ok ? 'Sent open pins to AI agent' : 'Host does not support sendMessage');
+            }}
+            onClose={() => setActiveDrawer(null)}
+          />
+        )}
+      </div>
 
       {/* Workspace 3D File Picker Modal */}
       {showFilePicker && (

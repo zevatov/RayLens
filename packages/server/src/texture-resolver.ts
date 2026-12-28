@@ -1086,7 +1086,7 @@ export function resolveAssetCompanionFiles(
       if (baseScore < 70) continue;
       let bonus = 0;
       if (/^approved[_\-]/i.test(c.stem)) bonus += 35;
-      if (/closeup|hero|front|turnaround|v1/i.test(c.stem)) bonus += 12;
+      if (/closeup|hero|front|turnaround/i.test(c.stem)) bonus += 20;
       if (/overview|sheet|2x2|3col/i.test(c.stem)) bonus += 5;
       scoredConcepts.push({ absPath: c.absPath, score: baseScore + bonus });
     }
