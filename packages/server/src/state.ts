@@ -5,6 +5,7 @@ import path from 'node:path';
 import type {
   AssetManifest,
   CaptureRequestPayload,
+  FileViewerDiskCandidate,
   LiveStageState,
   LoaderStrategy,
   ModelFormat,
@@ -428,15 +429,38 @@ export class RayLensServerState {
     return cmd;
   }
 
-  public resolveModelPath(inputPath?: string): string | null {
-    if (!inputPath || !inputPath.trim()) return null;
+  private cleanInputPath(inputPath: string): string {
     const trimmed = inputPath.trim().replace(/^file:\/\//i, '');
-    const decoded = trimmed.startsWith('/') ? decodeURIComponent(trimmed) : trimmed;
+    if (trimmed.startsWith('/')) {
+      try {
+        return decodeURIComponent(trimmed);
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+
+  private resolveAgainstRoots(inputPath: string, roots: Array<string | undefined | null>): string {
+    const cleaned = this.cleanInputPath(inputPath);
+    if (path.isAbsolute(cleaned)) return path.resolve(cleaned);
+    const validRoots = roots.filter((r): r is string => Boolean(r && path.isAbsolute(r)));
+    for (const root of validRoots) {
+      const cand = path.resolve(root, cleaned);
+      if (fs.existsSync(cand)) return cand;
+    }
+    return path.resolve(validRoots[0] || this.workspaceRoot, cleaned);
+  }
+
+  public resolveModelPath(inputPath?: string, extraRoots: Array<string | undefined | null> = []): string | null {
+    if (!inputPath || !inputPath.trim()) return null;
+    const decoded = this.cleanInputPath(inputPath);
     const candidates = path.isAbsolute(decoded)
       ? [decoded]
       : [
-          path.resolve(this.workspaceRoot, decoded),
+          ...extraRoots.filter((r): r is string => Boolean(r && path.isAbsolute(r))).map((r) => path.resolve(r, decoded)),
           this.active ? path.resolve(this.active.manifest.projectRoot, decoded) : '',
+          path.resolve(this.workspaceRoot, decoded),
         ].filter(Boolean);
 
     for (const c of candidates) {
@@ -446,6 +470,75 @@ export class RayLensServerState {
       }
     }
     return null;
+  }
+
+  /** Find disk candidates matching a basename clicked in Antigravity's custom `file` viewer (verified by byteSize on client). */
+  public resolveFileViewerCandidates(fileName: string): FileViewerDiskCandidate[] {
+    const targetBase = path.basename(fileName || '').toLowerCase();
+    if (!targetBase) return [];
+
+    const out: FileViewerDiskCandidate[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (absPath: string, projectRoot: string, isActive = false) => {
+      try {
+        const resolved = path.resolve(absPath);
+        const key = resolved.toLowerCase();
+        if (seen.has(key)) return;
+        if (!fs.existsSync(resolved)) return;
+        const st = fs.statSync(resolved);
+        if (!st.isFile()) return;
+        if (path.basename(resolved).toLowerCase() !== targetBase) return;
+        seen.add(key);
+        out.push({
+          absPath: resolved,
+          relPath: path.relative(projectRoot, resolved).split(path.sep).join('/'),
+          byteSize: st.size,
+          isActive,
+        });
+      } catch {
+        // ignore inaccessible candidate
+      }
+    };
+
+    // 1. Active model & its watchDir (highest priority — preserves live session seamlessly!)
+    if (this.active) {
+      const cur = this.active;
+      if (!cur.manifest.pending) {
+        addCandidate(cur.manifest.absPath, cur.manifest.projectRoot, true);
+      }
+      if (cur.watchDir) {
+        addCandidate(path.join(cur.watchDir, fileName), cur.manifest.projectRoot, true);
+      }
+      addCandidate(path.join(path.dirname(cur.manifest.absPath), fileName), cur.manifest.projectRoot, false);
+    }
+
+    // 2. Recent models across projects
+    for (const rec of this.recentRecords) {
+      if (path.basename(rec.absPath).toLowerCase() === targetBase) {
+        addCandidate(rec.absPath, rec.projectRoot || detectProjectRoot(rec.absPath), false);
+      }
+    }
+
+    // 3. Active project + last known recent project scan (covers fresh server restart when workspaceRoot is plugin dir)
+    const scanRoots = new Set<string>([this.getActiveProjectRoot()]);
+    if (this.recentRecords[0]?.projectRoot) {
+      scanRoots.add(path.resolve(this.recentRecords[0].projectRoot));
+    }
+    const savedSession = this.loadLiveSession();
+    if (savedSession?.activePath) {
+      addCandidate(savedSession.activePath, detectProjectRoot(savedSession.activePath), true);
+      scanRoots.add(detectProjectRoot(savedSession.activePath));
+    }
+    for (const scanRoot of scanRoots) {
+      const scanned = scanWorkspaceModels(scanRoot, { query: targetBase, limit: 30, includeLods: true });
+      for (const m of scanned) {
+        if (m.name.toLowerCase() === targetBase) {
+          addCandidate(m.absPath, scanRoot, false);
+        }
+      }
+    }
+
+    return out.slice(0, 8);
   }
 
   private sortModelEntries<T extends WorkspaceModelEntry>(entries: T[], sortBy?: ModelSortOrder): T[] {
@@ -650,15 +743,21 @@ export class RayLensServerState {
     let isPendingTarget = false;
     let restoredSession: StoredLiveSession | null = null;
 
+    // Anchor relative companion paths against any absolute path provided in this call (NEVER server cwd / plugin dir!)
+    const firstExplicitAbs = [args.path, args.referenceImage, args.texturesDir, args.watchDir]
+      .filter((p): p is string => Boolean(p && p.trim()))
+      .map((p) => this.cleanInputPath(p))
+      .find((p) => path.isAbsolute(p));
+    const hintProjectRoot = firstExplicitAbs ? detectProjectRoot(firstExplicitAbs) : undefined;
+
     if (args.path) {
-      targetAbs = this.resolveModelPath(args.path);
+      targetAbs = this.resolveModelPath(args.path, [hintProjectRoot]);
       if (!targetAbs) {
         // Meshy-style Pre-Mesh Live Session: allow opening a planned .glb/.fbx/.obj/.stl BEFORE it exists on disk!
-        const trimmed = args.path.trim().replace(/^file:\/\//i, '');
-        const decoded = trimmed.startsWith('/') ? decodeURIComponent(trimmed) : trimmed;
+        const decoded = this.cleanInputPath(args.path);
         const candidateAbs = path.isAbsolute(decoded)
           ? path.resolve(decoded)
-          : path.resolve(this.active?.manifest.projectRoot || this.workspaceRoot, decoded);
+          : path.resolve(hintProjectRoot || this.active?.manifest.projectRoot || this.workspaceRoot, decoded);
         const ext = path.extname(candidateAbs).toLowerCase();
         if (MODEL_EXTS.has(ext)) {
           targetAbs = candidateAbs;
@@ -669,17 +768,12 @@ export class RayLensServerState {
       }
     } else if (args.referenceImage || args.watchDir || args.stageLabel) {
       // Pre-Mesh Live Session started purely from a 2D reference or watchDir before even picking a filename!
+      const fallbackRoot = hintProjectRoot || this.getActiveProjectRoot();
       const baseDir = args.watchDir
-        ? path.isAbsolute(args.watchDir)
-          ? path.resolve(args.watchDir)
-          : path.resolve(this.workspaceRoot, args.watchDir)
+        ? this.resolveAgainstRoots(args.watchDir, [fallbackRoot, this.workspaceRoot])
         : args.referenceImage
-          ? path.dirname(
-              path.isAbsolute(args.referenceImage)
-                ? path.resolve(args.referenceImage)
-                : path.resolve(this.workspaceRoot, args.referenceImage)
-            )
-          : this.getActiveProjectRoot();
+          ? path.dirname(this.resolveAgainstRoots(args.referenceImage, [fallbackRoot, this.workspaceRoot]))
+          : fallbackRoot;
       targetAbs = path.join(baseDir, 'live_preview.glb');
       isPendingTarget = !fs.existsSync(targetAbs);
     } else if (this.active && (this.active.manifest.pending || fs.existsSync(this.active.manifest.absPath))) {
@@ -726,11 +820,13 @@ export class RayLensServerState {
 
     const ext = (path.extname(targetAbs).toLowerCase().slice(1) || 'glb') as ModelFormat;
     const stat = !isPendingTarget && fs.existsSync(targetAbs) ? fs.statSync(targetAbs) : null;
-    const projectRoot = detectProjectRoot(
-      isPendingTarget ? args.watchDir || args.referenceImage || targetAbs : targetAbs
-    );
+    // CRITICAL FIX: ALWAYS detect projectRoot from an absolute path (targetAbs or explicit absolute companion),
+    // NEVER from a relative watchDir/referenceImage which previously resolved against the plugin's own install dir!
+    const absProjectAnchor = firstExplicitAbs || targetAbs;
+    const projectRoot = detectProjectRoot(absProjectAnchor);
     const relPath = path.relative(projectRoot, targetAbs).split(path.sep).join('/');
     const pinStore = new PinStore(projectRoot);
+    const companionRoots = [projectRoot, path.dirname(targetAbs), this.workspaceRoot];
 
     const effectiveTexturesDirInput =
       args.texturesDir ||
@@ -738,9 +834,7 @@ export class RayLensServerState {
       (restoredSession?.activePath === targetAbs ? restoredSession.texturesDir : undefined);
     let resolvedTexturesDir: string | undefined;
     if (effectiveTexturesDirInput) {
-      const cand = path.isAbsolute(effectiveTexturesDirInput)
-        ? effectiveTexturesDirInput
-        : path.resolve(projectRoot, effectiveTexturesDirInput);
+      const cand = this.resolveAgainstRoots(effectiveTexturesDirInput, companionRoots);
       if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
         resolvedTexturesDir = cand;
       }
@@ -751,9 +845,7 @@ export class RayLensServerState {
       (isSamePath ? this.active?.watchDir : undefined) ||
       (restoredSession?.activePath === targetAbs ? restoredSession.watchDir : undefined);
     const resolvedWatchDir = effectiveWatchDirInput
-      ? path.isAbsolute(effectiveWatchDirInput)
-        ? path.resolve(effectiveWatchDirInput)
-        : path.resolve(projectRoot, effectiveWatchDirInput)
+      ? this.resolveAgainstRoots(effectiveWatchDirInput, companionRoots)
       : undefined;
 
     // Refresh project-wide Tier-3 texture & concept index on explicit openModel so newly created maps/refs are always visible
@@ -774,7 +866,7 @@ export class RayLensServerState {
       for (const r of restoredSession.referenceImages) candidateRefInputs.push(r);
     }
     for (const rawRef of candidateRefInputs) {
-      const refAbs = path.isAbsolute(rawRef) ? rawRef : path.resolve(projectRoot, rawRef);
+      const refAbs = this.resolveAgainstRoots(rawRef, companionRoots);
       const built = this.buildExplicitReference(refAbs, projectRoot);
       if (built && !explicitReferences.some((e) => e.absPath === built.absPath)) {
         explicitReferences.push(built);

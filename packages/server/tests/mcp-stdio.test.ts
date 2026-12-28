@@ -61,7 +61,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
     tempDirs.length = 0;
   });
 
-  it('registers 6 model-visible + 9 app-only tools, serves single-file HTML <10 MiB, tracks project-scoped recents & liveStatus, and runs full pin lifecycle', async () => {
+  it('registers 7 model-visible + 10 app/file tools, tabKey=resourceUri, inline preview_in_chat, custom file viewer, and runs full pin lifecycle', async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-mcp-e2e-'));
     const dataDir = path.join(workspace, '.data');
     tempDirs.push(workspace);
@@ -85,7 +85,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
     await client.connect(transport);
 
     try {
-      // 1. Check tool count & visibility split
+      // 1. Check tool count, visibility split & Antigravity entrypoints (tabKey, inline, file)
       const toolsResp = await client.listTools();
       const modelTools = toolsResp.tools.filter((t) => {
         const uiMeta = (t._meta as { ui?: { visibility?: string[] } } | undefined)?.ui;
@@ -102,9 +102,30 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
         'get_pins',
         'list_models',
         'open_model',
+        'preview_in_chat',
         'resolve_pin',
       ]);
-      expect(appOnlyTools.length).toBe(9);
+      expect(appOnlyTools.length).toBe(10);
+
+      // Verify shared tabKey: 'resourceUri' on open_model & control_view
+      const openTool = toolsResp.tools.find((t) => t.name === 'open_model');
+      const ctrlTool = toolsResp.tools.find((t) => t.name === 'control_view');
+      const inlineTool = toolsResp.tools.find((t) => t.name === 'preview_in_chat');
+      const fileTool = toolsResp.tools.find((t) => t.name === 'app_view_file');
+
+      const getEntrypoints = (t: typeof openTool) =>
+        ((t?._meta as Record<string, unknown> | undefined)?.['com.google.antigravity/ui'] as
+          | { entrypoints?: Array<{ type: string; tabKey?: string; extensions?: string[] }> }
+          | undefined)?.entrypoints;
+
+      expect(getEntrypoints(openTool)?.find((e) => e.type === 'aux_pane')?.tabKey).toBe('resourceUri');
+      expect(getEntrypoints(ctrlTool)?.find((e) => e.type === 'aux_pane')?.tabKey).toBe('resourceUri');
+      expect(getEntrypoints(inlineTool)).toBeUndefined();
+      expect((inlineTool?._meta as { ui?: { resourceUri?: string } } | undefined)?.ui?.resourceUri).toBe(
+        'ui://raylens/viewer.html'
+      );
+      const fileEp = getEntrypoints(fileTool)?.find((e) => e.type === 'file');
+      expect(fileEp?.extensions).toEqual(['.glb', '.gltf', '.fbx', '.obj', '.stl']);
 
       // 2. Check UI Resource MIME & < 10 MiB limit
       const uiRes = await client.readResource({ uri: 'ui://raylens/viewer.html' });
@@ -218,6 +239,35 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
       expect(resResp.isError).not.toBe(true);
       const resolvedData = resResp.structuredContent as { status: string };
       expect(resolvedData.status).toBe('fixed');
+
+      // 8. Inline preview_in_chat({}) + Custom File Viewer app_view_file
+      const inlineResp = await client.callTool({ name: 'preview_in_chat', arguments: {} });
+      expect(inlineResp.isError).not.toBe(true);
+      const inlineData = inlineResp.structuredContent as { inline?: boolean; manifest?: { name: string } };
+      expect(inlineData.inline).toBe(true);
+      expect(inlineData.manifest?.name).toBe('demo_triangle.glb');
+
+      const fileResp = await client.callTool({
+        name: 'app_view_file',
+        arguments: {
+          file: {
+            name: 'demo_triangle.glb',
+            resourceUri: 'antigravity-file://test-uuid/demo_triangle.glb',
+          },
+        },
+      });
+      expect(fileResp.isError).not.toBe(true);
+      const fileData = fileResp.structuredContent as {
+        fileViewer?: {
+          name: string;
+          format: string;
+          diskCandidates: Array<{ absPath: string; byteSize: number; isActive?: boolean }>;
+        };
+      };
+      expect(fileData.fileViewer?.format).toBe('glb');
+      expect(fileData.fileViewer?.diskCandidates[0]?.absPath).toBe(glbPath);
+      expect(fileData.fileViewer?.diskCandidates[0]?.byteSize).toBe(fs.statSync(glbPath).size);
+      expect(fileData.fileViewer?.diskCandidates[0]?.isActive).toBe(true);
     } finally {
       await client.close();
     }

@@ -1,6 +1,7 @@
 import { App } from '@modelcontextprotocol/ext-apps';
 import type {
   AssetManifest,
+  FileViewerToolOutput,
   ModelFormat,
   ModelSortOrder,
   OpenModelToolOutput,
@@ -20,9 +21,11 @@ export interface HostCapabilityFlags {
   canMessage: boolean;
   canUpdateContext: boolean;
   canOpenLinks: boolean;
+  isInlineSurface: boolean;
 }
 
 type ToolResultHandler = (data: OpenModelToolOutput | null, raw: Record<string, unknown>) => void;
+type FileViewerHandler = (data: FileViewerToolOutput) => void;
 type ToolInputHandler = (args: Record<string, unknown>) => void;
 
 const MAX_CONCURRENT_SERVER_CALLS = 3; // Antigravity enforces <= 4 in-flight calls
@@ -36,11 +39,13 @@ export class McpAppBridge {
     canMessage: false,
     canUpdateContext: false,
     canOpenLinks: false,
+    isInlineSurface: false,
   };
 
   private inFlight = 0;
   private queue: Array<() => void> = [];
   private onToolResultCb?: ToolResultHandler;
+  private onFileViewerCb?: FileViewerHandler;
   private onToolInputCb?: ToolInputHandler;
   private onCapabilitiesCb?: (caps: HostCapabilityFlags) => void;
 
@@ -55,12 +60,36 @@ export class McpAppBridge {
 
   public setHandlers(handlers: {
     onToolResult?: ToolResultHandler;
+    onFileViewer?: FileViewerHandler;
     onToolInput?: ToolInputHandler;
     onCapabilities?: (caps: HostCapabilityFlags) => void;
   }): void {
     this.onToolResultCb = handlers.onToolResult;
+    this.onFileViewerCb = handlers.onFileViewer;
     this.onToolInputCb = handlers.onToolInput;
     this.onCapabilitiesCb = handlers.onCapabilities;
+  }
+
+  public applyInlineSurface(maxHeightHint?: number): void {
+    const targetHeight = Math.min(520, Math.max(380, maxHeightHint ? Math.min(maxHeightHint, 520) : 480));
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.rlSurface = 'inline';
+      document.documentElement.style.setProperty('--rl-inline-height', `${targetHeight}px`);
+    }
+    if (!this.capabilities.isInlineSurface) {
+      this.capabilities = { ...this.capabilities, isInlineSurface: true };
+      this.onCapabilitiesCb?.(this.capabilities);
+    }
+    if (this.capabilities.connected) {
+      try {
+        void this.app.sendSizeChanged({
+          width: Math.max(320, Math.ceil(window.innerWidth || 720)),
+          height: targetHeight,
+        });
+      } catch {
+        // ignore if host ignores size-changed
+      }
+    }
   }
 
   public async connect(): Promise<HostCapabilityFlags> {
@@ -76,7 +105,14 @@ export class McpAppBridge {
       if (structured.theme) {
         this.themeEngine.applyPrismProfile(structured.theme as PrismThemeProfile);
       }
-      if ('manifest' in structured || 'recentModels' in structured) {
+      if (structured.inline === true) {
+        const ctx = this.app.getHostContext();
+        const maxH = (ctx?.containerDimensions as { maxHeight?: number } | undefined)?.maxHeight;
+        this.applyInlineSurface(typeof maxH === 'number' ? maxH : undefined);
+      }
+      if ('fileViewer' in structured && structured.fileViewer) {
+        this.onFileViewerCb?.(structured as unknown as FileViewerToolOutput);
+      } else if ('manifest' in structured || 'recentModels' in structured) {
         this.onToolResultCb?.(structured as unknown as OpenModelToolOutput, structured);
       } else {
         this.onToolResultCb?.(null, structured);
@@ -85,6 +121,10 @@ export class McpAppBridge {
 
     this.app.onhostcontextchanged = (ctx) => {
       this.themeEngine.applyHostContext(ctx);
+      const maxH = (ctx?.containerDimensions as { maxHeight?: number } | undefined)?.maxHeight;
+      if (typeof maxH === 'number' && maxH > 0) {
+        this.applyInlineSurface(maxH);
+      }
     };
 
     // Detect if running inside a real MCP App host iframe (window.parent !== window)
@@ -96,6 +136,7 @@ export class McpAppBridge {
         canMessage: false,
         canUpdateContext: false,
         canOpenLinks: false,
+        isInlineSurface: false,
       };
       this.onCapabilitiesCb?.(this.capabilities);
       return this.capabilities;
@@ -109,6 +150,8 @@ export class McpAppBridge {
       const ctx = this.app.getHostContext();
       this.themeEngine.applyHostContext(ctx);
 
+      const maxH = (ctx?.containerDimensions as { maxHeight?: number } | undefined)?.maxHeight;
+      const isInline = typeof maxH === 'number' && maxH > 0;
       const rawCaps = this.app.getHostCapabilities();
       this.capabilities = {
         connected: true,
@@ -116,7 +159,11 @@ export class McpAppBridge {
         canMessage: Boolean(rawCaps?.message),
         canUpdateContext: Boolean(rawCaps?.updateModelContext),
         canOpenLinks: Boolean(rawCaps?.openLinks),
+        isInlineSurface: isInline,
       };
+      if (isInline) {
+        this.applyInlineSurface(maxH);
+      }
       this.onCapabilitiesCb?.(this.capabilities);
 
       // Sync Prism theme profile immediately on startup
@@ -128,6 +175,7 @@ export class McpAppBridge {
         canMessage: false,
         canUpdateContext: false,
         canOpenLinks: false,
+        isInlineSurface: false,
       };
       this.onCapabilitiesCb?.(this.capabilities);
     }
@@ -419,7 +467,32 @@ export class McpAppBridge {
     return true;
   }
 
-  /** Antigravity-only helper to open a texture/file in its own side pane tab (gracefully ignored on other hosts) */
+  /** Read opaque antigravity-file:// resource directly from the Antigravity host (custom `file` viewer entrypoint). */
+  public async readHostFileResource(resourceUri: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+    if (!this.capabilities.connected) {
+      throw new Error('MCP host not connected');
+    }
+    const res = await this.app.readServerResource({ uri: resourceUri });
+    const entry = res?.contents?.[0];
+    if (!entry) {
+      throw new Error(`Empty resource returned for ${resourceUri}`);
+    }
+    if ('blob' in entry && typeof entry.blob === 'string') {
+      return {
+        bytes: base64ToBytes(entry.blob),
+        mimeType: entry.mimeType || 'application/octet-stream',
+      };
+    }
+    if ('text' in entry && typeof entry.text === 'string') {
+      return {
+        bytes: new TextEncoder().encode(entry.text),
+        mimeType: entry.mimeType || 'text/plain',
+      };
+    }
+    throw new Error(`Unsupported resource payload for ${resourceUri}`);
+  }
+
+  /** Antigravity-only helper to open a 3D model or texture file in its own right side pane tab (gracefully ignored on other hosts) */
   public async openFileInHostAuxPane(absPath: string): Promise<boolean> {
     if (!this.capabilities.connected || !absPath) return false;
     try {

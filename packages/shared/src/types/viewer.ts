@@ -278,6 +278,27 @@ export interface OpenModelToolOutput {
   stageLabel?: string;
   liveStage?: LiveStageState | null;
   sessionSeq?: number;
+  /** True when rendered inline inside the conversation stream via preview_in_chat */
+  inline?: boolean;
+}
+
+export interface FileViewerDiskCandidate {
+  absPath: string;
+  relPath: string;
+  byteSize: number;
+  isActive?: boolean;
+}
+
+export interface FileViewerToolOutput {
+  fileViewer: {
+    name: string;
+    resourceUri: string;
+    format: ModelFormat;
+    diskCandidates: FileViewerDiskCandidate[];
+  };
+  theme: PrismThemeProfile;
+  workspaceRoot: string;
+  activeProjectRoot?: string;
 }
 
 export interface PollStateResponse {

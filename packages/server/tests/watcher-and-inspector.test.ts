@@ -308,4 +308,43 @@ describe('Asset inspector, workspace scanner, file watcher & raylens_live.py', (
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('anchors relative watchDir/referenceImage/texturesDir to project root when path is absolute (never plugin cwd)', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-rel-watch-'));
+    const fakePluginDir = path.join(tmp, 'fake_plugin_cwd');
+    const projectDir = path.join(tmp, 'real_game_project');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(fakePluginDir, { recursive: true });
+    fs.mkdirSync(path.join(projectDir, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, 'Docs', 'Concepts', 'car'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, 'Docs', 'Work', 'car', 'Textures'), { recursive: true });
+
+    const png1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+      'hex'
+    );
+    const refAbs = path.join(projectDir, 'Docs', 'Concepts', 'car', 'APPROVED_car.png');
+    fs.writeFileSync(refAbs, png1x1);
+
+    const state = new RayLensServerState({ workspaceRoot: fakePluginDir, dataDir });
+    try {
+      const plannedAbs = path.join(projectDir, 'Docs', 'Work', 'car', 'Car_Hero.fbx');
+      const out = await state.openModel({
+        path: plannedAbs,
+        watchDir: 'Docs/Work/car/live',
+        texturesDir: 'Docs/Work/car/Textures',
+        referenceImage: 'Docs/Concepts/car/APPROVED_car.png',
+        stageLabel: 'Stage 0 · Pre-mesh',
+      });
+
+      expect(out.manifest?.pending).toBe(true);
+      expect(out.manifest?.projectRoot).toBe(projectDir);
+      expect(out.manifest?.relPath).toBe('Docs/Work/car/Car_Hero.fbx');
+      expect(out.manifest?.watchDir).toBe(path.join(projectDir, 'Docs', 'Work', 'car', 'live'));
+      expect(out.manifest?.references.map((r) => r.absPath)).toContain(refAbs);
+    } finally {
+      state.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

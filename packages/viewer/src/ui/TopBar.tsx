@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Layers,
   MapPin,
+  PanelRightOpen,
   Radio,
   SlidersHorizontal,
   SquareDashedMousePointer,
@@ -24,6 +25,8 @@ interface TopBarProps {
   textureTier: TextureQualityTier;
   followLive: boolean;
   refCount: number;
+  isInline?: boolean;
+  onOpenInSidePane?: () => void;
   onOpenFilePicker: () => void;
   onToggleFollowLive: () => void;
   onTogglePinMode: (mode: PinMode) => void;
@@ -41,6 +44,8 @@ export function TopBar({
   textureTier,
   followLive,
   refCount,
+  isInline,
+  onOpenInSidePane,
   onOpenFilePicker,
   onToggleFollowLive,
   onTogglePinMode,
@@ -79,6 +84,18 @@ export function TopBar({
         <Radio size={12} />
         <span class="rl-btn-label">Live</span>
       </button>
+
+      {isInline && onOpenInSidePane && (
+        <button
+          type="button"
+          class="rl-btn rl-dock-btn"
+          title="Open this 3D model directly in the right side pane beside the chat"
+          onClick={onOpenInSidePane}
+        >
+          <PanelRightOpen size={12} />
+          <span>Side Pane</span>
+        </button>
+      )}
 
       {hasLods && manifest && (
         <select

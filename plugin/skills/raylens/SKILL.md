@@ -7,14 +7,17 @@ description: Inspect 3D models (.glb, .gltf, .fbx, .obj, .stl) in the native Ant
 
 **RayLens** is a local-first Three.js WebGL MCP App (`ui://raylens/viewer.html`) designed as a fast, two-way **Human ↔ AI** live viewport and visual QA bridge for 3D models before importing them into Unity, Unreal, or Godot.
 
-## Compact Tool Surface (6 Model-Visible Tools)
+## Compact Tool Surface (7 Model-Visible Tools + Custom 3D File Viewer)
 
-1. `open_model` — Open a `.glb`, `.gltf`, `.fbx`, `.obj`, or `.stl` file **or start a pre-mesh live session** (planned output `path` does not need to exist yet!). Auto-opens the native side pane beside the chat. Accepts `path`, `referenceImage` (auto-opens 1:1 2D Ref split), `texturesDir`, `watchDir`, `stageLabel`, `autoShowReference`, and `preserveCameraView`. Auto-resolves Unity `.mat`/`.meta` GUIDs, mirrored `Models/ ↔ Textures/` trees, embedded material slots (`Mat_*` → `T_*`), `Docs/Concepts/` 2D refs, LODs, animations, and review pins. Calling `{}` reopens the active live session cleanly without losing references.
-2. `list_models` — Search workspace 3D assets with format, size, LOD/texture badges, and open pin counts.
-3. `get_pins` — Read `.raylens/` review pins (default: `status: "open"`, compact digest). Pass `pinId` for the full JSON passport (`worldHitPoint`, `worldHitNormal`, `uvHit.baseColorPixelTopLeft`, `uvHit.uvWrapped`, `texelsPerMeter`, `brush.radiusMeters`, `brush.radiusPxEstimated`, `camera`).
-4. `control_view` — Steer the live viewport without spawning extra chat cards: `cameraPreset`, `renderMode`, `channel`, `lightPreset`, `explode`, `isolatePart`, `clipName`, `clipTime`, `playing`, `skeleton`, `focusPinId`, and `liveStatus`.
-5. `capture_view` — Save a PNG snapshot of the current live 3D view (or a specific `preset` / `pinId`) into `.raylens/captures/`.
-6. `resolve_pin` — Update a pin's status (`in_progress`, `fixed`, `approved`, `wontfix`). When `status: "fixed"` and `verify: true`, RayLens flies the camera back to the pin's exact saved pose, captures an `AFTER` frame, and stitches `.raylens/captures/pin_XXX_compare.png` (`BEFORE | AFTER`).
+1. `open_model` — Open a `.glb`, `.gltf`, `.fbx`, `.obj`, or `.stl` file **or start a pre-mesh live session** (planned output `path` does not need to exist yet!) in the right side pane (`aux_pane` with `tabKey: "resourceUri"`) and left sidebar (`global`). Accepts `path`, `referenceImage`, `texturesDir`, `watchDir`, `stageLabel`, `autoShowReference`, and `preserveCameraView`. Auto-resolves Unity `.mat`/`.meta` GUIDs, mirrored `Models/ ↔ Textures/` trees, embedded material slots (`Mat_*` → `T_*`), `Docs/Concepts/` 2D refs, LODs, animations, and review pins. Calling `{}` reopens the active live session cleanly without losing references.
+2. `preview_in_chat` — Render an interactive live RayLens 3D viewport **directly inline inside the chat stream** (guaranteed visible even if the side panel is closed) with a 1-click **Side Pane** dock button. Call with `{}` to embed the active live session.
+3. `list_models` — Search workspace 3D assets with format, size, LOD/texture badges, and open pin counts.
+4. `get_pins` — Read `.raylens/` review pins (default: `status: "open"`, compact digest). Pass `pinId` for the full JSON passport (`worldHitPoint`, `worldHitNormal`, `uvHit.baseColorPixelTopLeft`, `uvHit.uvWrapped`, `texelsPerMeter`, `brush.radiusMeters`, `brush.radiusPxEstimated`, `camera`).
+5. `control_view` — Steer the live viewport (shares the same `aux_pane` tab via `tabKey: "resourceUri"`): `cameraPreset`, `renderMode`, `channel`, `lightPreset`, `explode`, `isolatePart`, `clipName`, `clipTime`, `playing`, `skeleton`, `focusPinId`, and `liveStatus`.
+6. `capture_view` — Save a PNG snapshot of the current live 3D view (or a specific `preset` / `pinId`) into `.raylens/captures/`.
+7. `resolve_pin` — Update a pin's status (`in_progress`, `fixed`, `approved`, `wontfix`). When `status: "fixed"` and `verify: true`, RayLens flies the camera back to the pin's exact saved pose, captures an `AFTER` frame, and stitches `.raylens/captures/pin_XXX_compare.png` (`BEFORE | AFTER`).
+
+> **Native Custom File Viewer (`type: "file"`):** RayLens registers for `.glb`, `.gltf`, `.fbx`, `.obj`, and `.stl` files. Clicking any `[model.fbx](file:///...)` link in chat or in `Overview > Files` opens **RayLens 3D directly in the right side pane beside the chat** and automatically upgrades workspace files with external PBR textures, 2D refs, and review pins.
 
 ## Live Streaming Protocol (Meshy-Style Real-Time Edits)
 

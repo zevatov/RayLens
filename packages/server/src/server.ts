@@ -28,8 +28,37 @@ const PANE_META = {
   'ui/resourceUri': VIEWER_RESOURCE_URI,
   'com.google.antigravity/ui': {
     entrypoints: [
-      { type: 'aux_pane', title: 'RayLens 3D' },
+      { type: 'aux_pane', title: 'RayLens 3D', tabKey: 'resourceUri' },
       { type: 'global', title: 'RayLens' },
+    ],
+  },
+};
+
+const SHARED_AUX_PANE_META = {
+  ui: { resourceUri: VIEWER_RESOURCE_URI },
+  'ui/resourceUri': VIEWER_RESOURCE_URI,
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'RayLens 3D', tabKey: 'resourceUri' },
+    ],
+  },
+};
+
+const INLINE_META = {
+  ui: { resourceUri: VIEWER_RESOURCE_URI },
+  'ui/resourceUri': VIEWER_RESOURCE_URI,
+};
+
+const FILE_VIEWER_META = {
+  ui: { resourceUri: VIEWER_RESOURCE_URI, visibility: ['app'] },
+  'ui/resourceUri': VIEWER_RESOURCE_URI,
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      {
+        type: 'file',
+        title: 'RayLens 3D',
+        extensions: ['.glb', '.gltf', '.fbx', '.obj', '.stl'],
+      },
     ],
   },
 };
@@ -375,8 +404,17 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
           .describe('Optional live activity badge shown on the viewport while editing (pass null or "" to clear).'),
       },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: SHARED_AUX_PANE_META,
     },
     async (args) => {
+      // Manual aux_pane launch passes {} — return the active live session cleanly
+      if (Object.keys(args).length === 0) {
+        const output = await state.openModel({ openedBy: 'user' });
+        return {
+          content: [{ type: 'text', text: output.manifest ? `RayLens 3D active: ${output.manifest.name}` : 'RayLens 3D ready.' }],
+          structuredContent: output as unknown as Record<string, unknown>,
+        };
+      }
       const payload: ViewControlPayload = {
         ...args,
         cameraPreset: args.cameraPreset as CameraPresetName | undefined,
@@ -395,6 +433,55 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
       return {
         content: [{ type: 'text', text: JSON.stringify({ ok: true, commandId: cmd.id, applied: payload }) }],
         structuredContent: { ok: true, commandId: cmd.id, control: payload },
+      };
+    }
+  );
+
+  // 4b. preview_in_chat (Inline chat widget with 1-click "Side Pane ↗" launcher!)
+  server.registerTool(
+    'preview_in_chat',
+    {
+      title: 'RayLens: Inline 3D Preview in Chat',
+      description:
+        'Render an interactive live RayLens 3D viewport directly inline inside the conversation stream (guaranteed visible immediately even if the side panel is closed) with a 1-click "Side Pane ↗" button to dock the model in the right side panel. Call with {} to embed the active live session, or pass path/referenceImage/texturesDir/watchDir/stageLabel.',
+      inputSchema: {
+        path: z.string().optional().describe('Optional path to 3D file (.glb/.gltf/.fbx/.obj/.stl) or planned pre-mesh target.'),
+        referenceImage: z.string().optional().describe('Optional 2D concept/reference image path.'),
+        texturesDir: z.string().optional().describe('Optional folder containing external PBR textures or Unity .mat files.'),
+        watchDir: z.string().optional().describe('Optional staging folder watched for live Blender stage exports.'),
+        stageLabel: z.string().optional().describe('Optional live stage banner shown in the viewport.'),
+        renderMode: z.enum(['lit', 'clay', 'matcap', 'unlit', 'uv_checker', 'backface', 'xray']).optional(),
+        lightPreset: z.enum(['unity_urp', 'sunset', 'night', 'studio', 'overcast']).optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: INLINE_META,
+    },
+    async (args) => {
+      const initialView: ViewControlPayload | undefined =
+        args.renderMode || args.lightPreset
+          ? {
+              renderMode: args.renderMode as RenderMode | undefined,
+              lightPreset: args.lightPreset as LightPreset | undefined,
+            }
+          : undefined;
+      const output = await state.openModel({
+        path: args.path,
+        referenceImage: args.referenceImage,
+        texturesDir: args.texturesDir,
+        watchDir: args.watchDir,
+        stageLabel: args.stageLabel,
+        initialView,
+        openedBy: 'agent',
+      });
+      const m = output.manifest;
+      const text = m
+        ? m.pending
+          ? `Embedded live RayLens pre-mesh preview for **${m.name}** inline in chat (${m.references.length} 2D ref(s)).`
+          : `Embedded interactive **${m.name}** inline in chat — click **Side Pane ↗** or [${m.name}](file://${encodeURI(m.absPath)}) to open in the right side panel.`
+        : 'Embedded RayLens 3D inline preview in chat.';
+      return {
+        content: [{ type: 'text', text }],
+        structuredContent: { ...output, inline: true } as unknown as Record<string, unknown>,
       };
     }
   );
@@ -860,6 +947,53 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
       return {
         content: [{ type: 'text', text: 'ok' }],
         structuredContent: output as unknown as Record<string, unknown>,
+      };
+    }
+  );
+
+  // 10. app_view_file (Antigravity custom `file` viewer entrypoint for .glb/.gltf/.fbx/.obj/.stl — hidden from model)
+  server.registerTool(
+    'app_view_file',
+    {
+      title: 'RayLens 3D',
+      description:
+        'Host-invoked custom 3D file viewer for .glb, .gltf, .fbx, .obj, and .stl files opened from chat links, Overview > Files, or Command Palette.',
+      inputSchema: {
+        file: z
+          .object({
+            name: z.string(),
+            resourceUri: z.string(),
+          })
+          .optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: FILE_VIEWER_META,
+    },
+    async (args) => {
+      if (!args.file?.name || !args.file?.resourceUri) {
+        const output = await state.openModel({ openedBy: 'user' });
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: output as unknown as Record<string, unknown>,
+        };
+      }
+      const rawExt = path.extname(args.file.name).toLowerCase().slice(1);
+      const format: ModelFormat = (['glb', 'gltf', 'fbx', 'obj', 'stl'].includes(rawExt) ? rawExt : 'glb') as ModelFormat;
+      const diskCandidates = state.resolveFileViewerCandidates(args.file.name);
+      const payload = {
+        fileViewer: {
+          name: args.file.name,
+          resourceUri: args.file.resourceUri,
+          format,
+          diskCandidates,
+        },
+        theme: state.getThemeProfile(),
+        workspaceRoot: state.workspaceRoot,
+        activeProjectRoot: state.getActiveProjectRoot(),
+      };
+      return {
+        content: [{ type: 'text', text: `Opened ${args.file.name} in RayLens 3D File Viewer.` }],
+        structuredContent: payload as unknown as Record<string, unknown>,
       };
     }
   );

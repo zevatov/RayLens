@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-preact';
 import type {
   AssetManifest,
   CameraPresetName,
+  FileViewerToolOutput,
   LiveStageState,
   OpenModelToolOutput,
   PinMode,
@@ -50,10 +51,12 @@ interface PendingPinDraft {
 }
 
 export function App() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<SceneManager | null>(null);
   const themeRef = useRef<ThemeEngine | null>(null);
   const bridgeRef = useRef<McpAppBridge | null>(null);
+  const isInViewportRef = useRef(true);
 
   const [capabilities, setCapabilities] = useState<HostCapabilityFlags>({
     connected: false,
@@ -61,6 +64,7 @@ export function App() {
     canMessage: false,
     canUpdateContext: false,
     canOpenLinks: false,
+    isInlineSurface: false,
   });
   const [prismDetected, setPrismDetected] = useState(false);
   const [themeOverride, setThemeOverride] = useState<ThemeUserOverride>('auto');
@@ -376,6 +380,136 @@ export function App() {
     }
   };
 
+  /** Antigravity custom `file` viewer handler (`antigravity-file://` + smart workspace companion upgrade). */
+  const applyFileViewerResult = async (fvOut: FileViewerToolOutput) => {
+    const sm = sceneRef.current;
+    const bridge = bridgeRef.current;
+    if (!sm || !bridge) return;
+
+    const fv = fvOut.fileViewer;
+    if (fvOut.theme) {
+      themeRef.current?.applyPrismProfile(fvOut.theme);
+      pollRevRef.current.themeRev = fvOut.theme.revision;
+    }
+    if (fvOut.workspaceRoot) setWorkspaceRoot(fvOut.workspaceRoot);
+    if (fvOut.activeProjectRoot) setActiveProjectRoot(fvOut.activeProjectRoot);
+
+    const myLoadSeq = ++loadSeqRef.current;
+    setShowFilePicker(false);
+    setLoadingStage(`Opening ${fv.name}…`);
+    setLoadingPct(12);
+
+    const tryUpgradeCandidate = async (
+      cand: { absPath: string; isActive?: boolean }
+    ): Promise<boolean> => {
+      try {
+        if (!cand.isActive) {
+          setFollowLive(false);
+          followLiveRef.current = false;
+        }
+        const full = await bridge.openModelFromUi(cand.absPath);
+        if (myLoadSeq !== loadSeqRef.current) return true;
+        await applyOpenModelResult(full);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      let bytes: Uint8Array | null = null;
+      let readErr: unknown = null;
+      try {
+        const res = await bridge.readHostFileResource(fv.resourceUri);
+        bytes = res.bytes;
+      } catch (err) {
+        readErr = err;
+      }
+      if (myLoadSeq !== loadSeqRef.current) return;
+
+      // Smart companion upgrade: if exact byte size matches a workspace/active file,
+      // upgrade to full RayLens manifest (Unity PBR textures, MaskMap, 2D Refs, Pins, Blender GLB cache, Live-Reload).
+      const candidates = fv.diskCandidates || [];
+      if (bytes) {
+        const exactBySize = candidates.filter((c) => c.byteSize === bytes!.byteLength);
+        const preferred =
+          exactBySize.find((c) => c.isActive) ||
+          (exactBySize.length === 1 ? exactBySize[0] : undefined);
+        if (preferred) {
+          const upgraded = await tryUpgradeCandidate(preferred);
+          if (upgraded) return;
+        }
+
+        // Standalone raw-bytes load (works for ANY .glb/.gltf/.fbx/.obj/.stl anywhere on disk!)
+        setFollowLive(false);
+        followLiveRef.current = false;
+        const bundle = await sm.loader.loadFromRawBytes(bytes, fv.format, fv.name, (stage, pct) => {
+          if (myLoadSeq !== loadSeqRef.current) return;
+          setLoadingStage(stage);
+          setLoadingPct(pct);
+        });
+        if (myLoadSeq !== loadSeqRef.current) return;
+        const res = sm.mountBundle(bundle, { preserveCameraView: false });
+        const syntheticManifest: AssetManifest = {
+          assetId: `file_${fv.name}_${bytes.byteLength}`,
+          name: fv.name,
+          absPath: '',
+          relPath: fv.name,
+          projectRoot: fvOut.activeProjectRoot || fvOut.workspaceRoot || '',
+          format: fv.format,
+          loadFormat: fv.format,
+          byteSize: bytes.byteLength,
+          loadByteSize: bytes.byteLength,
+          convertedFromFbx: false,
+          conversionStatus: 'direct',
+          blenderAvailable: false,
+          loaderMode: 'auto',
+          defaultTextureTier: 'native',
+          revision: 1,
+          preserveCameraView: false,
+          stats: {
+            triangles: res.stats.triangles,
+            vertices: res.stats.vertices,
+            meshes: res.stats.meshes,
+            materials: res.stats.materials,
+            bones: res.stats.bones,
+            animations: res.anim.clips.map((c) => c.name),
+          },
+          materials: [],
+          textures: [],
+          references: [],
+          lods: [],
+          openPinCount: 0,
+          totalPinCount: 0,
+        };
+        setManifest(syntheticManifest);
+        setPins([]);
+        setStats(res.stats);
+        setParts(res.parts);
+        setTextures(res.textures);
+        setTextureWarnings(bundle.warnings || []);
+        setAnim(res.anim);
+        setExplode(0);
+        setActiveDrawer((cur) => (cur === 'refs' ? null : cur));
+        return;
+      }
+
+      // Fallback when host resources/read fails (e.g., > 10 MiB file): stream from matched disk candidate via chunked MCP
+      if (candidates.length > 0) {
+        const fallback = candidates.find((c) => c.isActive) || candidates[0];
+        const upgraded = await tryUpgradeCandidate(fallback);
+        if (upgraded) return;
+      }
+
+      const msg = readErr instanceof Error ? readErr.message : 'Unable to read 3D file resource';
+      showToast(`File viewer error: ${msg}`, 4500);
+    } finally {
+      if (myLoadSeq === loadSeqRef.current) {
+        setLoadingStage(null);
+      }
+    }
+  };
+
   // Boot Three.js + ThemeEngine + MCP App Bridge
   useEffect(() => {
     const el = stageRef.current;
@@ -418,7 +552,14 @@ export function App() {
 
     bridge.setHandlers({
       onCapabilities: (caps) => setCapabilities(caps),
+      onFileViewer: (fvOut) => {
+        void applyFileViewerResult(fvOut);
+      },
       onToolInput: (args) => {
+        if (args.file && typeof (args.file as { name?: unknown }).name === 'string') {
+          setLoadingStage(`Opening ${(args.file as { name: string }).name}…`);
+          setLoadingPct(6);
+        }
         if (typeof args.stageLabel === 'string' && args.stageLabel.trim()) {
           flashLiveStage({
             status: 'running',
@@ -624,7 +765,7 @@ export function App() {
 
     const runPoll = async () => {
       if (disposed) return;
-      if (busy || document.visibilityState !== 'visible') {
+      if (busy || document.visibilityState !== 'visible' || !isInViewportRef.current) {
         scheduleNext();
         return;
       }
@@ -789,17 +930,36 @@ export function App() {
     };
 
     const onVisChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && isInViewportRef.current) {
         lastActivityTsRef.current = Date.now();
         scheduleNext(60);
       }
     };
     document.addEventListener('visibilitychange', onVisChange);
+
+    // Pause polling on inline chat cards when scrolled off-screen to preserve 0% idle CPU
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined' && rootRef.current) {
+      io = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.some((e) => e.isIntersecting);
+          isInViewportRef.current = visible;
+          if (visible && document.visibilityState === 'visible') {
+            lastActivityTsRef.current = Date.now();
+            scheduleNext(80);
+          }
+        },
+        { threshold: 0.01 }
+      );
+      io.observe(rootRef.current);
+    }
+
     scheduleNext(200);
 
     return () => {
       disposed = true;
       if (timerId) clearTimeout(timerId);
+      io?.disconnect();
       document.removeEventListener('visibilitychange', onVisChange);
     };
   }, [capabilities.connected, lodIndex]);
@@ -1124,10 +1284,30 @@ export function App() {
     }
   };
 
+  const handleOpenInSidePane = async () => {
+    const bridge = bridgeRef.current;
+    const m = manifestRef.current;
+    if (!bridge || !m) {
+      showToast('Open side panel: Cmd+Shift+B → + → RayLens 3D', 3200);
+      return;
+    }
+    const targetFile = !m.pending && m.absPath ? m.absPath : m.references?.[0]?.absPath || '';
+    if (!targetFile) {
+      showToast('Waiting for first export — or press Cmd+Shift+B → + → RayLens 3D', 3200);
+      return;
+    }
+    const ok = await bridge.openFileInHostAuxPane(targetFile);
+    if (ok) {
+      showToast(`Opened ${!m.pending ? m.name : '2D Ref'} in Right Side Pane`, 2200);
+    } else {
+      showToast('Open side panel: Cmd+Shift+B → + → RayLens 3D', 3200);
+    }
+  };
+
   const openPinCount = pins.filter((p) => p.status === 'open' || p.status === 'in_progress').length;
 
   return (
-    <div class="rl-root">
+    <div ref={rootRef} class="rl-root">
       {/* Top Glass Bar (Non-overlapping chrome header so 2D Ref Split & Drawers never clip under it) */}
       <TopBar
         manifest={manifest}
@@ -1138,6 +1318,8 @@ export function App() {
         textureTier={textureTier}
         followLive={followLive}
         refCount={manifest?.references.length ?? 0}
+        isInline={capabilities.isInlineSurface}
+        onOpenInSidePane={() => void handleOpenInSidePane()}
         onOpenFilePicker={() => {
           setShowFilePicker(true);
           if (capabilities.connected && bridgeRef.current) {

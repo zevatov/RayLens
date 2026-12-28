@@ -64,9 +64,9 @@ Inspect `.glb`, `.gltf`, `.fbx`, `.obj`, and `.stl` files before engine import, 
 - **Formats & Texture Resolution:** Loads `.glb`, `.gltf`, `.fbx`, `.obj`, `.stl` with CSP-safe embedded GLB/FBX image decoding (`HTMLImageElement`, zero WASM CSP warnings, no `fetch(blob:)`). 3-tier resolver reads Unity `Materials/*.mat` + `.meta` GUIDs, mirrors `Models/ <-> Textures/Materials/Refs/` trees, matches embedded material slots (`Mat_* -> T_*`) even before `.mat` files exist, strips working suffixes (`_wn`, `_fixed`, `_rigged`, `_mixamo`), unpacks Unity `MaskMap` (`R=Metallic`, `G=AO`, `A=Smoothness -> Roughness=1-A`), and auto-discovers `LODs/`, `Refs/`, and `Docs/Concepts/` 2D references.
 - **Fast-Start FBX Cache:** Small static `.fbx` (`< 4 MiB`) stream directly via `FBXLoader`. Heavy or rigged `.fbx` convert once via local Blender CLI into a content-hashed `.glb` cache (~20x smaller, multi-clip NLA export), with transparent `FBXLoader` fallback if Blender is absent.
 - **3D Pinning & Exact UV Passports:** 4 modes powered by `three-mesh-bvh` — `[1]` Point, `[2]` 3D Sphere Brush (scroll adjusts meter radius), `[3]` Part Select, `[4]` Screen Area Box. Writes atomic passports to `.raylens/` with 3D world hit, normal, sub-mesh name, canonical bottom-left UV `(u, v)`, top-left PIL/OpenCV pixel `(px, py)` at native disk resolution, `texelsPerMeter`, `radiusPxEstimated`, zoom crops, `contact_sheet.png`, and `BEFORE | AFTER` comparisons.
-- **Viewport Diagnostics & Lighting:** `Lit PBR`, `Clay` (+ Normal toggle), `Matcap`, `Unlit`, `UV Checker` (1024px), `Red-Backface`, `X-Ray`, Wireframe overlay, Solo PBR channel view (`BaseColor`, `Normal`, `Metallic`, `Roughness`, `Smoothness`, `AO`, `Emission`, `UV`), 2D Texture/UV/Reference inspector with 1-click top-bar **Ref** split (`1:1`), `Unity URP Daylight` + 4 lighting presets, metrics HUD (`W x H x D`, tris/verts/mats, bounds, `1.70 m` scale silhouette), Outliner with `Explode (0-100%)`, and Animation Mixer (paused by default) + Skeleton overlay.
-- **Real-Time Pre-Mesh & Stage Streaming:** `open_model` supports planned target paths before the first file exists on disk (showing the 2D reference + live build status and auto-mounting the mesh on first export). `RayLensLive` ([`scripts/raylens_live.py`](scripts/raylens_live.py)) streams lightweight Blender stages (`with rl.stage("..."):`) in `<0.3s` with preserved camera pose, adaptive `250 ms` live follow across open tabs, cross-reload texture caching, and `0 FPS` idle rendering. File picker provides `Recent (Project)`, `Project`, and `All Recents` tabs with 7 sort modes and `Agent` / `LIVE` badges.
-- **Local & Strict CSP:** Single-file viewer bundle is `~1.33 MiB` (`363 kB` gzip) with `0` external URLs and `0` telemetry.
+- **Viewport Diagnostics & Lighting:** `Lit PBR`, `Clay` (+ Normal toggle), `Matcap`, `Unlit`, `UV Checker` (1024px), `Red-Backface`, `X-Ray`, Wireframe overlay, Solo PBR channel view (`BaseColor`, `Normal`, `Metallic`, `Roughness`, `Smoothness`, `AO`, `Emission`, `UV`), zero-lag GPU 2D Texture/UV inspector, floating 2D **Ref** gallery drawer (zero WebGL resize), auto-hidden game physics colliders (`*_COL`/`UCX_*` + `COL (N)` Outliner toggle), `Unity URP Daylight` + 4 lighting presets, segmented metrics HUD (`W x H x D`, tris/verts/mats, bounds, `1.70 m` scale silhouette), Outliner with `Explode (0-100%)`, and Animation Mixer (paused by default) + Skeleton overlay.
+- **Real-Time Pre-Mesh, Inline Preview & Native 3D File Viewer:** `open_model` & `control_view` share a single right side-pane tab (`tabKey: "resourceUri"`) and support planned paths before the first mesh exists on disk. `RayLensLive` ([`scripts/raylens_live.py`](scripts/raylens_live.py)) streams lightweight Blender stages (`with rl.stage("..."):`) in `<0.3s` with preserved camera pose, adaptive `250 ms` live follow, and cross-reload texture caching. `preview_in_chat` embeds an interactive viewport inline in chat with a 1-click **Side Pane** dock button, and the custom `file` viewer opens `.glb/.gltf/.fbx/.obj/.stl` links directly in the right side pane.
+- **Local & Strict CSP:** Single-file viewer bundle is `~1.35 MiB` (`367 kB` gzip) with `0` external URLs and `0` telemetry.
 
 ---
 
@@ -119,21 +119,22 @@ CLI flags, cache tuning, `.raylens/` schema, and Python live streaming: **[docs/
 
 ## MCP Tools
 
-6 model-visible tools (`<= 32 KB` outputs) keep LLM context clean; binary chunks, textures, recents, polling, and pin writes run over 9 hidden `visibility: ["app"]` tools (`< 1 MiB` per call).
+7 model-visible tools (`<= 32 KB` outputs) keep LLM context clean; binary chunks, textures, recents, polling, pin writes, and Antigravity's custom 3D file viewer run over 10 hidden `visibility: ["app"]` tools (`< 1 MiB` per call).
 
 | Tool | Purpose |
 | :--- | :--- |
-| `open_model` | Open `.glb/.gltf/.fbx/.obj/.stl` (`{}` opens picker). Supports `stageLabel`, `texturesDir`, `loaderMode`, `preserveCameraView`. |
+| `open_model` | Open `.glb/.gltf/.fbx/.obj/.stl` or start a pre-mesh live session in the side pane (`aux_pane`, `tabKey: "resourceUri"`) and sidebar (`global`). |
+| `preview_in_chat` | Embed an interactive live 3D viewport inline inside the chat stream with a 1-click **Side Pane** dock button. |
 | `list_models` | Search workspace 3D assets with format, size, texture/LOD flags, and open pin counts. |
 | `get_pins` | Fetch open pins digest or full 3D/UV JSON passport for a `pinId`. |
-| `control_view` | Set camera, render mode, solo PBR channel, lighting, `explode`, part visibility, animation, skeleton, or `liveStatus`. |
+| `control_view` | Set camera, render mode, solo PBR channel, lighting, `explode`, part visibility, animation, skeleton, or `liveStatus` (shares `tabKey: "resourceUri"`). |
 | `capture_view` | Save a viewport PNG (or specific angle/pin) to `.raylens/captures/`. |
 | `resolve_pin` | Update pin status (`in_progress`, `fixed`, `approved`, `wontfix`); `status: "fixed", verify: true` stitches `BEFORE \| AFTER`. |
 
 <details>
-<summary><strong>Hidden App-Only Tools (9)</strong></summary>
+<summary><strong>Hidden App-Only & File Viewer Tools (10)</strong></summary>
 
-`app_fetch_asset_chunk`, `app_fetch_texture`, `app_get_theme_sync`, `app_list_workspace_files`, `app_open_model`, `app_poll_state`, `app_save_capture`, `app_save_pin`, `app_update_pin` *(internal binary/UI transport)*.
+`app_fetch_asset_chunk`, `app_fetch_texture`, `app_get_theme_sync`, `app_list_workspace_files`, `app_open_model`, `app_poll_state`, `app_save_capture`, `app_save_pin`, `app_update_pin`, `app_view_file` *(custom Antigravity `file` viewer for `.glb/.gltf/.fbx/.obj/.stl` + internal binary/UI transport)*.
 
 </details>
 

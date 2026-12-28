@@ -64,9 +64,9 @@
 - **Форматы и авто-поиск текстур:** Загружает `.glb`, `.gltf`, `.fbx`, `.obj`, `.stl` с CSP-безопасным декодером встроенных текстур (`HTMLImageElement`, без WASM CSP-предупреждений и `fetch(blob:)`). 3-уровневый резолвер парсит Unity `Materials/*.mat` + `.meta` GUID, зеркалит деревья `Models/ <-> Textures/Materials/Refs/`, связывает встроенные слоты материалов (`Mat_* -> T_*`) даже до создания `.mat`, отбрасывает рабочие суффиксы (`_wn`, `_fixed`, `_rigged`, `_mixamo`), распаковывает Unity `MaskMap` (`R=Metallic`, `G=AO`, `A=Smoothness -> Roughness=1-A`) и находит `LODs/`, `Refs/` и 2D-концепты в `Docs/Concepts/`.
 - **Fast-Start кеш FBX:** Лёгкие статичные `.fbx` (`< 4 MiB`) грузятся напрямую через `FBXLoader`. Тяжёлые или риггнутые `.fbx` один раз конвертируются через локальный Blender CLI в хешированный `.glb`-кеш (~20x меньше, сохраняются все `Action`-клипы); без Blender работает прямой `FBXLoader`.
 - **3D-пины и точные UV-паспорта:** 4 режима на `three-mesh-bvh` — `[1]` Точка, `[2]` 3D-сфера (колёсико меняет радиус в метрах), `[3]` Деталь, `[4]` Область экрана. Атомарно сохраняет в `.raylens/` 3D-точку, нормаль, имя саб-меша, канонический bottom-left UV `(u, v)`, top-left пиксель `(px, py)` для PIL/OpenCV в оригинальном разрешении, `texelsPerMeter`, `radiusPxEstimated`, зум-кропы, `contact_sheet.png` и склейку `BEFORE | AFTER`.
-- **Диагностика и свет:** `Lit PBR`, `Clay` (+ переключатель Normal), `Matcap`, `Unlit`, `UV Checker` (1024px), `Red-Backface`, `X-Ray`, Wireframe, просмотр отдельных PBR-каналов (`BaseColor`, `Normal`, `Metallic`, `Roughness`, `Smoothness`, `AO`, `Emission`, `UV`), 2D-инспектор текстур/UV/референсов с кнопкой **Ref** (`1:1` сплит) в верхней панели, пресет `Unity URP Daylight` + ещё 4 пресета света, HUD габаритов (`W x H x D`, трисы/вершины/материалы, `Bounds`, силуэт `1.70 м`), Outliner с `Explode (0-100%)` и плеер анимаций (на паузе по умолчанию) + скелет.
-- **Стриминг этапов до первого файла и Live Follow:** `open_model` принимает планируемый путь модели ещё до создания файла на диске (сразу показывает 2D-референс и статус сборки, а после первого экспорта сам монтирует меш). `RayLensLive` ([`scripts/raylens_live.py`](scripts/raylens_live.py)) стримит лёгкие стадии Blender (`with rl.stage("..."):`) за `<0.3s` с сохранением камеры, адаптивным `250 ms` Live Follow во всех вкладках, кешированием текстур между стадиями и `0 FPS` в простое. Проводник содержит вкладки `Recent (Project)`, `Project` и `All Recents`, 7 сортировок и метки `Agent` / `LIVE`.
-- **Локально и под строгим CSP:** Single-file HTML вьюер весит `~1.33 MiB` (`363 kB` gzip), `0` внешних URL и `0` телеметрии.
+- **Диагностика и свет:** `Lit PBR`, `Clay` (+ переключатель Normal), `Matcap`, `Unlit`, `UV Checker` (1024px), `Red-Backface`, `X-Ray`, Wireframe, просмотр отдельных PBR-каналов (`BaseColor`, `Normal`, `Metallic`, `Roughness`, `Smoothness`, `AO`, `Emission`, `UV`), плавный GPU 2D-инспектор текстур/UV без лагов, плавающая галерея 2D **Ref** поверх сцены (без перезагрузки WebGL), автоскрытие физических коллайдеров (`*_COL`/`UCX_*` + тумблер `COL (N)` в `Parts`), пресет `Unity URP Daylight` + ещё 4 пресета света, сегментированный HUD габаритов (`W x H x D`, трисы/вершины/материалы, `Bounds`, силуэт `1.70 м`), Outliner с `Explode (0-100%)` и плеер анимаций (на паузе по умолчанию) + скелет.
+- **Стриминг этапов до первого файла, Inline-превью и File Viewer:** `open_model` и `control_view` используют единую вкладку правой панели (`tabKey: "resourceUri"`) и поддерживают планируемые пути до появления первого файла на диске. `RayLensLive` ([`scripts/raylens_live.py`](scripts/raylens_live.py)) стримит лёгкие стадии Blender (`with rl.stage("..."):`) за `<0.3s` с сохранением камеры, адаптивным `250 ms` Live Follow и кешированием текстур. `preview_in_chat` встраивает живой 3D-вьюпорт прямо в ленту чата с кнопкой **Side Pane** в 1 клик, а кастомный `file` viewer открывает клики по `.glb/.gltf/.fbx/.obj/.stl` прямо в правой панели чата.
+- **Локально и под строгим CSP:** Single-file HTML вьюер весит `~1.35 MiB` (`367 kB` gzip), `0` внешних URL и `0` телеметрии.
 
 ---
 
@@ -119,21 +119,22 @@ npm install
 
 ## MCP-инструменты
 
-Наружу для модели выведено 6 компактных инструментов (ответы `<= 32 KB`); бинарные чанки, текстуры, недавние, поллинг и запись пинов идут через 9 скрытых `visibility: ["app"]` инструментов (`< 1 MiB` на вызов).
+Наружу для модели выведено 7 компактных инструментов (ответы `<= 32 KB`); бинарные чанки, текстуры, недавние, поллинг, запись пинов и кастомный 3D file viewer идут через 10 скрытых `visibility: ["app"]` инструментов (`< 1 MiB` на вызов).
 
 | Инструмент | Назначение |
 | :--- | :--- |
-| `open_model` | Открыть `.glb/.gltf/.fbx/.obj/.stl` (`{}` открывает проводник). Поддерживает `stageLabel`, `texturesDir`, `loaderMode`, `preserveCameraView`. |
+| `open_model` | Открыть `.glb/.gltf/.fbx/.obj/.stl` или pre-mesh live-сессию в правой панели (`aux_pane`, `tabKey: "resourceUri"`) и сайдбаре (`global`). |
+| `preview_in_chat` | Встроить интерактивный живой 3D-вьюпорт прямо в ленту чата с кнопкой **Side Pane** для открытия справа в 1 клик. |
 | `list_models` | Поиск 3D-файлов в проекте с форматом, размером, флагами текстур/LOD и числом открытых пинов. |
 | `get_pins` | Получить список открытых пинов или полный 3D/UV JSON-паспорт по `pinId`. |
-| `control_view` | Задать камеру, режим рендера, solo PBR-канал, свет, `explode`, видимость частей, анимацию, скелет или `liveStatus`. |
+| `control_view` | Задать камеру, режим рендера, solo PBR-канал, свет, `explode`, видимость частей, анимацию, скелет или `liveStatus` (`tabKey: "resourceUri"`). |
 | `capture_view` | Сохранить PNG-скриншот текущего вида (или нужного ракурса/пина) в `.raylens/captures/`. |
 | `resolve_pin` | Обновить статус пина (`in_progress`, `fixed`, `approved`, `wontfix`); `status: "fixed", verify: true` склеивает `BEFORE \| AFTER`. |
 
 <details>
-<summary><strong>Скрытые App-Only инструменты (9)</strong></summary>
+<summary><strong>Скрытые App-Only и File Viewer инструменты (10)</strong></summary>
 
-`app_fetch_asset_chunk`, `app_fetch_texture`, `app_get_theme_sync`, `app_list_workspace_files`, `app_open_model`, `app_poll_state`, `app_save_capture`, `app_save_pin`, `app_update_pin` *(внутренний транспорт геометрии и UI)*.
+`app_fetch_asset_chunk`, `app_fetch_texture`, `app_get_theme_sync`, `app_list_workspace_files`, `app_open_model`, `app_poll_state`, `app_save_capture`, `app_save_pin`, `app_update_pin`, `app_view_file` *(кастомный Antigravity `file` viewer для `.glb/.gltf/.fbx/.obj/.stl` + внутренний транспорт геометрии и UI)*.
 
 </details>
 

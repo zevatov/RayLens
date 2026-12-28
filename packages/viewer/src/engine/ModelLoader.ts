@@ -427,6 +427,25 @@ export class ModelLoader {
     return bundle;
   }
 
+  /** Direct raw-bytes loader used by Antigravity custom `file` viewer (`antigravity-file://` resources). */
+  public async loadFromRawBytes(
+    bytes: Uint8Array,
+    format: ModelFormat,
+    displayName: string,
+    onProgress?: (stage: string, pct: number) => void
+  ): Promise<LoadedModelBundle> {
+    this.releaseBlobUrls();
+    onProgress?.(`Parsing ${displayName}…`, 45);
+    const { scene, animations, defaultFlipY } = await this.parseModelBytes(bytes, format);
+    await waitForEmbeddedImagesToDecode(scene);
+    onProgress?.('Building scene & materials…', 82);
+    const bundle = this.normalizeAndCatalogScene(scene, animations, defaultFlipY);
+    bundle.root.name = displayName || 'ModelRoot';
+    this.collectEmbeddedInspectorTextures(bundle, defaultFlipY);
+    onProgress?.('Ready', 100);
+    return bundle;
+  }
+
   public normalizeAndCatalogScene(
     rawScene: THREE.Group,
     animations: THREE.AnimationClip[],

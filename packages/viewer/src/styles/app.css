@@ -22,6 +22,28 @@ body {
   background: var(--rl-bg-canvas);
 }
 
+/* Inline chat surface sizing (prevents 150px fallback collapse in MCP App inline cards) */
+:root[data-rl-surface='inline'],
+:root[data-rl-surface='inline'] body,
+:root[data-rl-surface='inline'] #root,
+:root[data-rl-surface='inline'] .rl-root {
+  height: var(--rl-inline-height, 480px);
+  min-height: 360px;
+}
+
+.rl-dock-btn {
+  background: var(--rl-accent-soft);
+  color: var(--rl-accent-text);
+  border-color: var(--rl-border-focus);
+  font-weight: 600;
+}
+
+.rl-dock-btn:hover:not(:disabled) {
+  background: var(--rl-accent);
+  color: var(--rl-text-inv);
+  border-color: var(--rl-accent);
+}
+
 /* ── Smoked Surface Primitives (Zero backdrop-filter readback over live WebGL) ── */
 .rl-glass {
   background: var(--rl-bg-surface);
