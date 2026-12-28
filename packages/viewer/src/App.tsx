@@ -31,6 +31,7 @@ import { FilePickerModal } from './ui/FilePickerModal.js';
 import { HudOverlay } from './ui/HudOverlay.js';
 import { OutlinerPanel } from './ui/OutlinerPanel.js';
 import { PinDrawer } from './ui/PinDrawer.js';
+import { RefSplitPanel } from './ui/RefSplitPanel.js';
 import { TextureInspector } from './ui/TextureInspector.js';
 import { TopBar, type ActiveDrawer } from './ui/TopBar.js';
 
@@ -85,7 +86,7 @@ export function App() {
   const [selectedPartUuid, setSelectedPartUuid] = useState<string | null>(null);
   const [lodIndex, setLodIndex] = useState(0);
   const [textureTier, setTextureTier] = useState<TextureQualityTier>('2k');
-  const [refSplitUrl, setRefSplitUrl] = useState<string | null>(null);
+  const [refPanelOpen, setRefPanelOpen] = useState(false);
   const [refUrlsById, setRefUrlsById] = useState<Record<string, string>>({});
   const [refIndex, setRefIndex] = useState(0);
   const [followLive, setFollowLive] = useState(true);
@@ -192,7 +193,7 @@ export function App() {
     setTextureWarnings([]);
     setAnim(res.anim);
     setShowFilePicker(false);
-    setRefSplitUrl(null);
+    setRefPanelOpen(false);
     showToast('Loaded Optical Calibration Unit MK-II');
   };
 
@@ -210,7 +211,10 @@ export function App() {
 
     const cached = refUrlsRef.current[ref.id];
     if (cached) {
-      if (autoOpenSplit) setRefSplitUrl(cached);
+      if (autoOpenSplit) {
+        setActiveDrawer(null);
+        setRefPanelOpen(true);
+      }
       return cached;
     }
 
@@ -220,7 +224,10 @@ export function App() {
         maxSize: 1600,
       });
       setRefUrlsById((prev) => ({ ...prev, [ref.id]: res.blobUrl }));
-      if (autoOpenSplit) setRefSplitUrl(res.blobUrl);
+      if (autoOpenSplit) {
+        setActiveDrawer(null);
+        setRefPanelOpen(true);
+      }
       return res.blobUrl;
     } catch {
       return null;
@@ -327,12 +334,12 @@ export function App() {
     const transitionedFromPending = Boolean(prevManifest?.pending && !output.manifest.pending);
     setManifest(output.manifest);
 
-    // Auto-fetch 2D concept reference (and auto-open Split 1:1 when agent explicitly passed referenceImage!)
+    // Auto-fetch 2D concept reference (and auto-open 2D Ref panel when agent explicitly passed referenceImage!)
     if (output.manifest.references.length > 0) {
       const shouldAutoSplit = Boolean(output.manifest.autoShowReference) && !output.manifest.pending;
       void ensureReferencePreview(output.manifest, 0, shouldAutoSplit);
     } else if (!isSameLiveReload) {
-      setRefSplitUrl(null);
+      setRefPanelOpen(false);
     }
 
     await loadManifestIntoScene(
@@ -479,8 +486,19 @@ export function App() {
         if (applied.parts) setParts(applied.parts);
         if (applied.anim) setAnim(applied.anim);
       },
-      setDrawer: (d: ActiveDrawer) => setActiveDrawer(d),
-      setRefSplitDemo: (url: string | null) => setRefSplitUrl(url),
+      setDrawer: (d: ActiveDrawer) => {
+        if (d) setRefPanelOpen(false);
+        setActiveDrawer(d);
+      },
+      setRefSplitDemo: (url: string | null, extraUrls?: Record<string, string>) => {
+        if (extraUrls) setRefUrlsById((prev) => ({ ...prev, ...extraUrls }));
+        else if (url && manifestRef.current?.references[0]) {
+          const id = manifestRef.current.references[0].id;
+          setRefUrlsById((prev) => ({ ...prev, [id]: url }));
+        }
+        if (url) setActiveDrawer(null);
+        setRefPanelOpen(Boolean(url));
+      },
       setPinMode: (m: PinMode | null) => setActivePinMode(m),
       showSphereDemo: (x: number, y: number, z: number, r: number) => {
         sm.picker.setBrushRadius(r);
@@ -668,7 +686,7 @@ export function App() {
             const shouldAutoSplit = Boolean(poll.manifest.autoShowReference) && !poll.manifest.pending;
             void ensureReferencePreview(poll.manifest, 0, shouldAutoSplit);
           } else if (!samePath) {
-            setRefSplitUrl(null);
+            setRefPanelOpen(false);
           }
 
           await loadManifestIntoScene(
@@ -1127,7 +1145,7 @@ export function App() {
         textureTier={textureTier}
         followLive={followLive}
         refCount={manifest?.references.length ?? 0}
-        refSplitOpen={Boolean(refSplitUrl)}
+        refSplitOpen={refPanelOpen}
         onOpenFilePicker={() => {
           setShowFilePicker(true);
           if (capabilities.connected && bridgeRef.current) {
@@ -1150,14 +1168,20 @@ export function App() {
           showToast(next ? 'Live Follow ON — auto-syncing with AI builds' : 'Live Follow paused', 1800);
         }}
         onToggleRefSplit={() => {
-          if (refSplitUrl) {
-            setRefSplitUrl(null);
-          } else if (manifest && manifest.references.length > 0) {
-            void ensureReferencePreview(manifest, refIndex, true);
-          }
+          setRefPanelOpen((cur) => {
+            const next = !cur;
+            if (next) setActiveDrawer(null);
+            return next;
+          });
         }}
         onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}
-        onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? null : d))}
+        onToggleDrawer={(d) => {
+          setActiveDrawer((cur) => {
+            const next = cur === d ? null : d;
+            if (next) setRefPanelOpen(false);
+            return next;
+          });
+        }}
         onSelectLod={(idx) => {
           if (manifest) void loadManifestIntoScene(manifest, idx, textureTier, true);
         }}
@@ -1399,50 +1423,15 @@ export function App() {
           )}
         </div>
 
-        {/* 1:1 2D Concept Reference Split Pane (Clean sibling below TopBar, never overlaps Gizmo or TopBar!) */}
-        {refSplitUrl && !manifest?.pending && (
-          <div class="rl-ref-split">
-            <div class="rl-drawer-header">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                2D Ref{manifest?.references[refIndex]?.name ? ` · ${manifest.references[refIndex].name}` : ''}
-              </span>
-              <div class="rl-group">
-                {manifest && manifest.references.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      class="rl-btn icon-only"
-                      title="Previous reference"
-                      onClick={() => void ensureReferencePreview(manifest, refIndex - 1, true)}
-                    >
-                      <ChevronLeft size={13} />
-                    </button>
-                    <span class="rl-mono" style="font-size:10px;color:var(--rl-text-3);">
-                      {refIndex + 1}/{manifest.references.length}
-                    </span>
-                    <button
-                      type="button"
-                      class="rl-btn icon-only"
-                      title="Next reference"
-                      onClick={() => void ensureReferencePreview(manifest, refIndex + 1, true)}
-                    >
-                      <ChevronRight size={13} />
-                    </button>
-                  </>
-                )}
-                <button type="button" class="rl-btn icon-only" onClick={() => setRefSplitUrl(null)}>
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-            <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:10px;overflow:hidden;">
-              <img
-                src={refSplitUrl}
-                alt="2D Reference"
-                style="max-width:100%;max-height:100%;object-fit:contain;border-radius:var(--rl-r-sm);"
-              />
-            </div>
-          </div>
+        {/* 2D Concept Reference Gallery & Zoom Panel (Mutually exclusive with Display/Maps/Parts/Pins!) */}
+        {refPanelOpen && manifest && !manifest.pending && bridgeRef.current && (
+          <RefSplitPanel
+            manifest={manifest}
+            bridge={bridgeRef.current}
+            refUrlsById={refUrlsById}
+            onCacheRefUrl={(refId, url) => setRefUrlsById((prev) => ({ ...prev, [refId]: url }))}
+            onClose={() => setRefPanelOpen(false)}
+          />
         )}
 
         {/* Drawers (Positioned cleanly inside .rl-stage below TopBar) */}
@@ -1472,7 +1461,6 @@ export function App() {
             warnings={textureWarnings}
             pins={pins}
             bridge={bridgeRef.current}
-            refSplitUrl={refSplitUrl}
             onApplyMaterialBinding={async (binding: ResolvedMaterialBinding) => {
               if (!sceneRef.current || !manifest || !bridgeRef.current) return;
               const updated = await sceneRef.current.applyManualMaterialBinding(
@@ -1489,7 +1477,6 @@ export function App() {
                 updatedAt: Date.now(),
               });
             }}
-            onToggleRefSplit={setRefSplitUrl}
             onFocusPin={handleFocusPin}
             onClose={() => setActiveDrawer(null)}
           />
