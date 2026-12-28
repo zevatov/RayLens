@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Vector3 } from 'three';
-import { X } from 'lucide-preact';
+import { ChevronLeft, ChevronRight, X } from 'lucide-preact';
 import type {
   AssetManifest,
   CameraPresetName,
@@ -86,6 +86,9 @@ export function App() {
   const [lodIndex, setLodIndex] = useState(0);
   const [textureTier, setTextureTier] = useState<TextureQualityTier>('2k');
   const [refSplitUrl, setRefSplitUrl] = useState<string | null>(null);
+  const [refUrlsById, setRefUrlsById] = useState<Record<string, string>>({});
+  const [refIndex, setRefIndex] = useState(0);
+  const [followLive, setFollowLive] = useState(true);
 
   const [display, setDisplay] = useState<DisplayState>({
     renderMode: 'lit',
@@ -134,13 +137,21 @@ export function App() {
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Sync revisions for app_poll_state
-  const pollRevRef = useRef({ assetRev: 1, themeRev: 0, cmdId: 0, pinsRev: 0 });
+  const pollRevRef = useRef({ assetRev: 1, themeRev: 0, cmdId: 0, pinsRev: 0, sessionSeq: 0 });
   const manifestRef = useRef<AssetManifest | null>(null);
   const pinsRef = useRef<PinRecord[]>([]);
   const textureTierRef = useRef<TextureQualityTier>('2k');
+  const followLiveRef = useRef(true);
+  const liveStageRef = useRef<LiveStageState | null>(null);
+  const lastActivityTsRef = useRef(Date.now());
+  const loadSeqRef = useRef(0);
+  const refUrlsRef = useRef<Record<string, string>>({});
   manifestRef.current = manifest;
   pinsRef.current = pins;
   textureTierRef.current = textureTier;
+  followLiveRef.current = followLive;
+  liveStageRef.current = liveStage;
+  refUrlsRef.current = refUrlsById;
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveStageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -185,6 +196,37 @@ export function App() {
     showToast('Loaded Optical Calibration Unit MK-II');
   };
 
+  const ensureReferencePreview = async (
+    targetManifest: AssetManifest,
+    index = 0,
+    autoOpenSplit = false
+  ): Promise<string | null> => {
+    const bridge = bridgeRef.current;
+    const refs = targetManifest.references || [];
+    if (!bridge || refs.length === 0) return null;
+    const safeIdx = ((index % refs.length) + refs.length) % refs.length;
+    const ref = refs[safeIdx];
+    setRefIndex(safeIdx);
+
+    const cached = refUrlsRef.current[ref.id];
+    if (cached) {
+      if (autoOpenSplit) setRefSplitUrl(cached);
+      return cached;
+    }
+
+    try {
+      const res = await bridge.fetchTextureBlobUrl(targetManifest.assetId, ref.id, {
+        kind: 'reference',
+        maxSize: 1600,
+      });
+      setRefUrlsById((prev) => ({ ...prev, [ref.id]: res.blobUrl }));
+      if (autoOpenSplit) setRefSplitUrl(res.blobUrl);
+      return res.blobUrl;
+    } catch {
+      return null;
+    }
+  };
+
   const loadManifestIntoScene = async (
     nextManifest: AssetManifest,
     targetLod = 0,
@@ -196,6 +238,18 @@ export function App() {
     const bridge = bridgeRef.current;
     if (!sm || !bridge) return;
 
+    // Pre-mesh pending session: show staging canvas + 2D reference immediately without trying to download bytes!
+    if (nextManifest.pending) {
+      setShowFilePicker(false);
+      setLoadingStage(null);
+      pollRevRef.current.assetRev = nextManifest.revision;
+      if (nextManifest.references.length > 0) {
+        void ensureReferencePreview(nextManifest, 0, false);
+      }
+      return;
+    }
+
+    const myLoadSeq = ++loadSeqRef.current;
     const effectiveTier = tierOverride ?? nextManifest.defaultTextureTier;
     const shouldPreserve = preserveCameraOverride ?? nextManifest.preserveCameraView;
     setTextureTier(effectiveTier);
@@ -210,10 +264,12 @@ export function App() {
         bridge,
         effectiveTier,
         (stage, pct) => {
+          if (myLoadSeq !== loadSeqRef.current) return;
           setLoadingStage(stage);
           setLoadingPct(pct);
         }
       );
+      if (myLoadSeq !== loadSeqRef.current) return;
       const res = sm.mountBundle(bundle, {
         preserveCameraView: shouldPreserve,
       });
@@ -236,14 +292,19 @@ export function App() {
         showToast(nextManifest.conversionMessage, 2400);
       }
     } catch (err) {
+      if (myLoadSeq !== loadSeqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`Load error: ${msg}`, 4500);
     } finally {
-      setLoadingStage(null);
+      if (myLoadSeq === loadSeqRef.current) {
+        setLoadingStage(null);
+      }
     }
   };
 
   const applyOpenModelResult = async (output: OpenModelToolOutput) => {
+    lastActivityTsRef.current = Date.now();
+    if (output.sessionSeq) pollRevRef.current.sessionSeq = output.sessionSeq;
     setRecentModels(output.recentModels || []);
     if (output.projectRecentModels) setProjectRecentModels(output.projectRecentModels);
     if (output.allRecentModels) setAllRecentModels(output.allRecentModels);
@@ -261,24 +322,38 @@ export function App() {
       return;
     }
 
-    const isSameLiveReload = manifestRef.current?.absPath === output.manifest.absPath;
+    const prevManifest = manifestRef.current;
+    const isSameLiveReload = Boolean(prevManifest && !prevManifest.pending && prevManifest.absPath === output.manifest.absPath);
+    const transitionedFromPending = Boolean(prevManifest?.pending && !output.manifest.pending);
     setManifest(output.manifest);
+
+    // Auto-fetch 2D concept reference (and auto-open Split 1:1 when agent explicitly passed referenceImage!)
+    if (output.manifest.references.length > 0) {
+      const shouldAutoSplit = Boolean(output.manifest.autoShowReference) && !output.manifest.pending;
+      void ensureReferencePreview(output.manifest, 0, shouldAutoSplit);
+    } else if (!isSameLiveReload) {
+      setRefSplitUrl(null);
+    }
+
     await loadManifestIntoScene(
       output.manifest,
       0,
       undefined,
-      undefined,
-      isSameLiveReload ? 'geometry' : undefined
+      transitionedFromPending ? false : undefined,
+      isSameLiveReload || transitionedFromPending ? 'geometry' : undefined
     );
 
-    if (output.stageLabel) {
+    if (output.liveStage && output.liveStage.label) {
+      lastLiveStageTsRef.current = output.liveStage.updatedAt;
+      flashLiveStage(output.liveStage);
+    } else if (output.stageLabel) {
       flashLiveStage({
-        status: 'synced',
+        status: output.manifest.pending ? 'running' : 'synced',
         label: output.stageLabel,
-        kind: 'geometry',
+        kind: output.manifest.pending ? 'stage' : 'geometry',
         updatedAt: Date.now(),
       });
-    } else if (isSameLiveReload) {
+    } else if (isSameLiveReload || transitionedFromPending) {
       flashLiveStage({
         status: 'synced',
         label: `${output.manifest.name} updated`,
@@ -287,7 +362,7 @@ export function App() {
       });
     }
 
-    if (output.initialView && sceneRef.current) {
+    if (output.initialView && sceneRef.current && !output.manifest.pending) {
       const applied = sceneRef.current.applyControlPayload(output.initialView, output.pins || []);
       if (applied.display) setDisplay(applied.display);
       if (applied.lighting) setLighting(applied.lighting);
@@ -512,15 +587,41 @@ export function App() {
     }
   }, [pins]);
 
-  // Lightweight app_poll_state loop (only active when connected & tab visible!)
+  // Adaptive Meshy-speed app_poll_state loop (250ms while active/building, 700ms normal, 1800ms quiet idle; paused when tab hidden!)
   useEffect(() => {
     if (!capabilities.connected) return;
+    let disposed = false;
     let busy = false;
-    const timer = setInterval(async () => {
-      if (busy || document.visibilityState !== 'visible') return;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const getNextIntervalMs = () => {
+      const isHot =
+        liveStageRef.current?.status === 'running' ||
+        Boolean(manifestRef.current?.pending) ||
+        Date.now() - lastActivityTsRef.current < 15_000;
+      if (isHot) return 250;
+      if (Date.now() - lastActivityTsRef.current < 60_000) return 700;
+      return 1800;
+    };
+
+    const scheduleNext = (delayMs?: number) => {
+      if (disposed) return;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => void runPoll(), delayMs ?? getNextIntervalMs());
+    };
+
+    const runPoll = async () => {
+      if (disposed) return;
+      if (busy || document.visibilityState !== 'visible') {
+        scheduleNext();
+        return;
+      }
       const bridge = bridgeRef.current;
       const sm = sceneRef.current;
-      if (!bridge || !sm) return;
+      if (!bridge || !sm) {
+        scheduleNext();
+        return;
+      }
       busy = true;
       try {
         const poll = await bridge.pollState({
@@ -529,7 +630,11 @@ export function App() {
           lastThemeRev: pollRevRef.current.themeRev,
           lastCmdId: pollRevRef.current.cmdId,
           lastPinsRev: pollRevRef.current.pinsRev,
+          lastSessionSeq: pollRevRef.current.sessionSeq,
+          followLive: followLiveRef.current,
         });
+
+        if (poll.sessionSeq) pollRevRef.current.sessionSeq = poll.sessionSeq;
 
         if (poll.theme && poll.themeRevision > pollRevRef.current.themeRev) {
           pollRevRef.current.themeRev = poll.themeRevision;
@@ -544,11 +649,45 @@ export function App() {
         // Live-stage status updates from control_view({ liveStatus }) or .raylens/live_stage.json
         if (poll.liveStage && poll.liveStage.updatedAt > lastLiveStageTsRef.current) {
           lastLiveStageTsRef.current = poll.liveStage.updatedAt;
+          lastActivityTsRef.current = Date.now();
           flashLiveStage(poll.liveStage);
         }
 
-        // Live-reload on disk edits with preserveCameraView = true + holographic scan-wave!
-        if (poll.assetChangeKind && poll.assetChangeKind !== 'none' && poll.manifest) {
+        // CRITICAL FIX: Instant cross-tab & pending->live model switch!
+        if (poll.assetSwitched && poll.manifest) {
+          lastActivityTsRef.current = Date.now();
+          const prevM = manifestRef.current;
+          const samePath = Boolean(prevM && !prevM.pending && prevM.absPath === poll.manifest.absPath);
+          const promoted = Boolean(prevM?.pending && !poll.manifest.pending);
+          pollRevRef.current.assetRev = poll.assetRevision;
+          setManifest(poll.manifest);
+          if (poll.pins) setPins(poll.pins);
+
+          if (poll.manifest.references.length > 0) {
+            const shouldAutoSplit = Boolean(poll.manifest.autoShowReference) && !poll.manifest.pending;
+            void ensureReferencePreview(poll.manifest, 0, shouldAutoSplit);
+          } else if (!samePath) {
+            setRefSplitUrl(null);
+          }
+
+          await loadManifestIntoScene(
+            poll.manifest,
+            0,
+            undefined,
+            samePath ? true : promoted ? false : poll.manifest.preserveCameraView,
+            'geometry'
+          );
+          if (!poll.manifest.pending) {
+            flashLiveStage({
+              status: 'synced',
+              label: poll.liveStage?.label || `Live · ${poll.manifest.name}`,
+              kind: 'geometry',
+              updatedAt: Date.now(),
+            });
+          }
+        } else if (poll.assetChangeKind && poll.assetChangeKind !== 'none' && poll.manifest) {
+          // Live-reload on disk edits with preserveCameraView = true + holographic scan-wave!
+          lastActivityTsRef.current = Date.now();
           pollRevRef.current.assetRev = poll.assetRevision;
           if (poll.assetChangeKind === 'texture' && (poll.changedTextureIds?.length ?? 0) > 0) {
             const updatedTex = await sm.hotReloadTextures(
@@ -578,6 +717,7 @@ export function App() {
 
         // Execute queued commands from control_view / capture_view / resolve_pin
         for (const cmd of poll.commands) {
+          lastActivityTsRef.current = Date.now();
           if (cmd.id > pollRevRef.current.cmdId) pollRevRef.current.cmdId = cmd.id;
           if (cmd.type === 'control_view') {
             if ('liveStatus' in cmd.payload) {
@@ -632,10 +772,25 @@ export function App() {
         // transient poll error ignored
       } finally {
         busy = false;
+        scheduleNext();
       }
-    }, liveStage?.status === 'running' ? 750 : 1400);
-    return () => clearInterval(timer);
-  }, [capabilities.connected, lodIndex, liveStage?.status]);
+    };
+
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        lastActivityTsRef.current = Date.now();
+        scheduleNext(60);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    scheduleNext(200);
+
+    return () => {
+      disposed = true;
+      if (timerId) clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [capabilities.connected, lodIndex]);
 
   // Keyboard shortcuts: [1][2][3][4], Esc, Space, W, C, R
   useEffect(() => {
@@ -1002,16 +1157,93 @@ export function App() {
               style={`left:${marquee.x}px;top:${marquee.y}px;width:${marquee.w}px;height:${marquee.h}px;`}
             />
           )}
+
+          {/* Pre-Mesh Live Staging View (shows 2D reference + live build progress BEFORE first export lands on disk!) */}
+          {manifest?.pending && (
+            <div class="rl-pending-stage">
+              <div class="rl-pending-card rl-glass-strong">
+                <div class="rl-pending-badge">
+                  <span class="rl-live-dot" />
+                  <span>{liveStage?.label || `Waiting for ${manifest.name}…`}</span>
+                </div>
+                {manifest.references.length > 0 && (() => {
+                  const activeRef = manifest.references[refIndex] || manifest.references[0];
+                  const activeRefUrl = activeRef ? refUrlsById[activeRef.id] : null;
+                  return activeRefUrl ? (
+                    <div class="rl-pending-ref-wrap">
+                      <img src={activeRefUrl} alt={activeRef.name} class="rl-pending-ref-img" />
+                      <div class="rl-pending-ref-cap">
+                        <span>{activeRef.name}</span>
+                        {manifest.references.length > 1 && (
+                          <span class="rl-group">
+                            <button
+                              type="button"
+                              class="rl-btn icon-only"
+                              onClick={() => void ensureReferencePreview(manifest, refIndex - 1, false)}
+                            >
+                              <ChevronLeft size={12} />
+                            </button>
+                            <span class="rl-mono" style="font-size:10px;">
+                              {refIndex + 1}/{manifest.references.length}
+                            </span>
+                            <button
+                              type="button"
+                              class="rl-btn icon-only"
+                              onClick={() => void ensureReferencePreview(manifest, refIndex + 1, false)}
+                            >
+                              <ChevronRight size={12} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ) : null;
+                })()}
+                <div class="rl-mono" style="font-size:10.5px;color:var(--rl-text-3);word-break:break-all;">
+                  Target: {manifest.relPath}
+                  <br />
+                  Auto-mounting mesh live the instant first stage exports…
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Optional 2D Concept Reference Split Pane */}
-        {refSplitUrl && (
+        {/* 1:1 2D Concept Reference Split Pane (Auto-opened when referenceImage is passed, or 1-click from TopBar Ref!) */}
+        {refSplitUrl && !manifest?.pending && (
           <div class="rl-ref-split">
             <div class="rl-drawer-header">
-              <span>2D Reference</span>
-              <button type="button" class="rl-btn icon-only" onClick={() => setRefSplitUrl(null)}>
-                <X size={14} />
-              </button>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                2D Ref{manifest?.references[refIndex]?.name ? ` · ${manifest.references[refIndex].name}` : ''}
+              </span>
+              <div class="rl-group">
+                {manifest && manifest.references.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      class="rl-btn icon-only"
+                      title="Previous reference"
+                      onClick={() => void ensureReferencePreview(manifest, refIndex - 1, true)}
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <span class="rl-mono" style="font-size:10px;color:var(--rl-text-3);">
+                      {refIndex + 1}/{manifest.references.length}
+                    </span>
+                    <button
+                      type="button"
+                      class="rl-btn icon-only"
+                      title="Next reference"
+                      onClick={() => void ensureReferencePreview(manifest, refIndex + 1, true)}
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  </>
+                )}
+                <button type="button" class="rl-btn icon-only" onClick={() => setRefSplitUrl(null)}>
+                  <X size={14} />
+                </button>
+              </div>
             </div>
             <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:10px;overflow:hidden;">
               <img
@@ -1032,6 +1264,9 @@ export function App() {
         openPinCount={openPinCount}
         lodIndex={lodIndex}
         textureTier={textureTier}
+        followLive={followLive}
+        refCount={manifest?.references.length ?? 0}
+        refSplitOpen={Boolean(refSplitUrl)}
         onOpenFilePicker={() => {
           setShowFilePicker(true);
           if (capabilities.connected && bridgeRef.current) {
@@ -1045,6 +1280,19 @@ export function App() {
                 setActiveProjectRoot(res.activeProjectRoot || res.workspaceRoot || '');
               })
               .catch(() => {});
+          }
+        }}
+        onToggleFollowLive={() => {
+          const next = !followLive;
+          setFollowLive(next);
+          if (next) lastActivityTsRef.current = Date.now();
+          showToast(next ? 'Live Follow ON — auto-syncing with AI builds' : 'Live Follow paused', 1800);
+        }}
+        onToggleRefSplit={() => {
+          if (refSplitUrl) {
+            setRefSplitUrl(null);
+          } else if (manifest && manifest.references.length > 0) {
+            void ensureReferencePreview(manifest, refIndex, true);
           }
         }}
         onTogglePinMode={(m) => setActivePinMode((cur) => (cur === m ? null : m))}

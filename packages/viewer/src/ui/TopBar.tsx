@@ -1,11 +1,13 @@
 import {
   Box,
   CircleDot,
+  Columns2,
   Crosshair,
   FolderOpen,
   Image as ImageIcon,
   Layers,
   MapPin,
+  Radio,
   SlidersHorizontal,
   SquareDashedMousePointer,
 } from 'lucide-preact';
@@ -20,7 +22,12 @@ interface TopBarProps {
   openPinCount: number;
   lodIndex: number;
   textureTier: TextureQualityTier;
+  followLive: boolean;
+  refCount: number;
+  refSplitOpen: boolean;
   onOpenFilePicker: () => void;
+  onToggleFollowLive: () => void;
+  onToggleRefSplit: () => void;
   onTogglePinMode: (mode: PinMode) => void;
   onToggleDrawer: (drawer: Exclude<ActiveDrawer, null>) => void;
   onSelectLod: (idx: number) => void;
@@ -34,7 +41,12 @@ export function TopBar({
   openPinCount,
   lodIndex,
   textureTier,
+  followLive,
+  refCount,
+  refSplitOpen,
   onOpenFilePicker,
+  onToggleFollowLive,
+  onToggleRefSplit,
   onTogglePinMode,
   onToggleDrawer,
   onSelectLod,
@@ -56,6 +68,20 @@ export function TopBar({
       >
         <FolderOpen size={13} />
         <span class="rl-model-name">{modelTitle}</span>
+      </button>
+
+      <button
+        type="button"
+        class={`rl-btn rl-follow-btn ${followLive ? 'active live-on' : ''}`}
+        title={
+          followLive
+            ? 'Live Follow ON: auto-switches & hot-reloads as AI builds/edits models (click to pause)'
+            : 'Live Follow PAUSED: click to resume following live AI updates'
+        }
+        onClick={onToggleFollowLive}
+      >
+        <Radio size={12} />
+        <span class="rl-btn-label">Live</span>
       </button>
 
       {hasLods && manifest && (
@@ -127,8 +153,20 @@ export function TopBar({
 
       <div class="rl-spacer" />
 
-      {/* Inspector Drawers */}
+      {/* Inspector Drawers + 1-Click 2D Ref Split */}
       <div class="rl-group">
+        {refCount > 0 && (
+          <button
+            type="button"
+            class={`rl-btn ${refSplitOpen ? 'active' : ''}`}
+            title="Toggle 1:1 2D Concept Reference Split"
+            onClick={onToggleRefSplit}
+          >
+            <Columns2 size={13} />
+            <span class="rl-btn-label">Ref</span>
+            {refCount > 1 && <span class="rl-badge">{refCount}</span>}
+          </button>
+        )}
         <button
           type="button"
           class={`rl-btn ${activeDrawer === 'display' ? 'active' : ''}`}

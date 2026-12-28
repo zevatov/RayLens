@@ -1,26 +1,45 @@
 ---
 name: raylens
-description: Inspect 3D models (.glb, .gltf, .fbx, .obj, .stl) in the native Antigravity side pane, stream live geometry and PBR texture edits in real time, read human review pins with exact 3D/UV pixel passports, steer camera/lighting/explode/animations, and verify fixes with BEFORE | AFTER comparisons. Trigger whenever the user asks to preview, inspect, edit, review, annotate, or visually verify 3D assets before engine import.
+description: Inspect 3D models (.glb, .gltf, .fbx, .obj, .stl) in the native Antigravity side pane, stream live geometry and PBR texture edits in real time (even before the first mesh exists on disk), read human review pins with exact 3D/UV pixel passports, steer camera/lighting/explode/animations, and verify fixes with BEFORE | AFTER comparisons. Trigger whenever the user asks to create, model, preview, inspect, edit, review, annotate, or visually verify 3D assets before engine import.
 ---
 
 # RayLens — Live 3D Visual Review & Pinning Workflow
 
-**RayLens** is a local-first Three.js WebGL MCP App (`ui://raylens/viewer.html`) designed as a compact, two-way **Human ↔ AI** live viewport and visual QA bridge for 3D models before importing them into Unity, Unreal, or Godot.
+**RayLens** is a local-first Three.js WebGL MCP App (`ui://raylens/viewer.html`) designed as a fast, two-way **Human ↔ AI** live viewport and visual QA bridge for 3D models before importing them into Unity, Unreal, or Godot.
 
 ## Compact Tool Surface (6 Model-Visible Tools)
 
-1. `open_model` — Open a `.glb`, `.gltf`, `.fbx`, `.obj`, or `.stl` file in the side pane. Auto-resolves local Unity `.mat`/`.meta` GUIDs, sibling PBR textures, and project-wide texture sets (even for staging exports in `_work/`). Supports optional `stageLabel`, `texturesDir`, `referenceImage`, and `preserveCameraView` (default `true` on same file). Call with `{}` to reopen the last model or browse project-scoped recent models.
+1. `open_model` — Open a `.glb`, `.gltf`, `.fbx`, `.obj`, or `.stl` file **or start a pre-mesh live session** (planned output `path` does not need to exist yet!). Auto-opens the native side pane beside the chat. Accepts `path`, `referenceImage` (auto-opens 1:1 2D Ref split), `texturesDir`, `watchDir`, `stageLabel`, `autoShowReference`, and `preserveCameraView`. Auto-resolves Unity `.mat`/`.meta` GUIDs, mirrored `Models/ ↔ Textures/` trees, embedded material slots (`Mat_*` → `T_*`), `Docs/Concepts/` 2D refs, LODs, animations, and review pins. Calling `{}` reopens the active live session cleanly without losing references.
 2. `list_models` — Search workspace 3D assets with format, size, LOD/texture badges, and open pin counts.
 3. `get_pins` — Read `.raylens/` review pins (default: `status: "open"`, compact digest). Pass `pinId` for the full JSON passport (`worldHitPoint`, `worldHitNormal`, `uvHit.baseColorPixelTopLeft`, `uvHit.uvWrapped`, `texelsPerMeter`, `brush.radiusMeters`, `brush.radiusPxEstimated`, `camera`).
-4. `control_view` — Steer the live viewport: `cameraPreset`, `renderMode`, `channel`, `lightPreset`, `explode`, `isolatePart`, `clipName`, `clipTime`, `playing`, `skeleton`, `focusPinId`, and `liveStatus` (displays a live stage badge while editing).
+4. `control_view` — Steer the live viewport without spawning extra chat cards: `cameraPreset`, `renderMode`, `channel`, `lightPreset`, `explode`, `isolatePart`, `clipName`, `clipTime`, `playing`, `skeleton`, `focusPinId`, and `liveStatus`.
 5. `capture_view` — Save a PNG snapshot of the current live 3D view (or a specific `preset` / `pinId`) into `.raylens/captures/`.
 6. `resolve_pin` — Update a pin's status (`in_progress`, `fixed`, `approved`, `wontfix`). When `status: "fixed"` and `verify: true`, RayLens flies the camera back to the pin's exact saved pose, captures an `AFTER` frame, and stitches `.raylens/captures/pin_XXX_compare.png` (`BEFORE | AFTER`).
 
 ## Live Streaming Protocol (Meshy-Style Real-Time Edits)
 
-1. **Open first:** Call `open_model({ path, stageLabel: "Initial preview" })` before modifying a model or its textures so the side pane opens and `AssetFileWatcher` attaches.
-2. **Broadcast active stage:** Call `control_view({ liveStatus: "Sculpting hull vents…" })` before running heavy Blender/Python edits, or write `.raylens/live_stage.json` via `RayLensStage` (`scripts/raylens_live.py`) inside multi-step scripts.
-3. **Overwrite to hot-reload:** Saving the mesh, `.mat`, or any PBR texture (`BaseColor`, `Normal`, `MaskMap`, `Emission` — including newly generated maps) automatically triggers a live reload with preserved camera and a holographic scan-wave sweep.
+1. **Open at Step 0 (even pre-mesh):** Call `open_model({ path: "Assets/.../asset.fbx", referenceImage: "Docs/Concepts/.../ref.png", texturesDir: "Assets/.../Textures/...", watchDir: "_work/...", stageLabel: "Stage 0 · Starting build" })` BEFORE generating meshes or textures. The side pane opens right beside chat showing the 2D reference and live progress.
+2. **Stream every Blender stage live (never wait until final export):**
+   ```python
+   import os, sys
+   sys.path.insert(0, os.path.expanduser("~/.gemini/config/plugins/raylens/scripts"))
+   from raylens_live import RayLensLive
+
+   rl = RayLensLive(
+       model="Assets/Models/asset.fbx",
+       preview_glb="_work/asset_live.glb",
+       ref="Docs/Concepts/asset_ref.png",
+       textures_dir="Assets/Textures/Asset",
+   )
+   with rl.stage("Stage 1/3 · Primary blocking"):
+       build_blocking()
+   with rl.stage("Stage 2/3 · Secondary details & bevels"):
+       build_details()
+   with rl.stage("Stage 3/3 · UVs & final materials"):
+       apply_materials()
+   ```
+   Each stage exports a lightweight geometry-only GLB (`~1 MB`, `<0.3s`) while RayLens automatically binds & caches external PBR textures from `texturesDir` and plays the holographic scan-wave with camera preserved.
+3. **Instant texture hot-swap:** Overwriting any PBR map (`BaseColor`, `Normal`, `MaskMap`, `Emission`) in `Textures/` hot-reloads straight onto the live 3D mesh in `<0.3s` without rebuilding geometry.
 
 ## Standard Human ↔ AI Pin Fix Loop
 

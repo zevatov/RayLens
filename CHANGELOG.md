@@ -4,6 +4,21 @@ All notable changes to **RayLens** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] — 2026-12-28
+
+### Added
+- **Pre-Mesh Live Staging Sessions (`open_model` at Step 0):** `open_model` now accepts planned target paths that do not exist yet on disk (plus optional `watchDir` and `autoShowReference`), immediately opening the Antigravity side pane with the 2D concept reference and live stage banner, watching for the first export, and auto-mounting the mesh live the instant it lands on disk.
+- **Meshy-Style `RayLensLive` Blender Stage Streamer (`scripts/raylens_live.py`):** Added `RayLensLive` context manager (`with rl.stage("..."):`) that atomically exports lightweight geometry-only preview GLBs (`~0.5–1.5 MB`, `<0.3s`) after every modeling block and broadcasts `.raylens/live_stage.json` (`previewPath`, `referenceImage`, `texturesDir`, `stageSeq`) so users see 3D models take shape live stage-by-stage instead of waiting until the end of the dialog.
+- **1-Click `Ref` Split Toggle & Auto-Open 2D Reference:** Added a dedicated `Ref` button in `TopBar` with multi-reference switcher (`‹ 1/N ›`), auto-opening the 1:1 2D reference split when `referenceImage` is passed (or during pre-mesh staging), plus project-wide `Docs/Concepts/` / `Concepts/` 2D reference auto-discovery.
+- **Live Follow (`● Live`) Toggle & Cross-Tab Model Sync:** Added a `Live` toggle pill in `TopBar` (ON by default) backed by `pollState` `assetSwitched` + `sessionSeq` propagation so open `aux_pane` and `global` sidebar tabs switch instantly whenever the agent opens or promotes a model.
+
+### Fixed
+- **Cross-Tab Model Switch Freeze (`pollState` `assetId` mismatch):** Fixed `pollState` returning `assetChangeKind: 'none'` whenever an agent opened a different model while a RayLens tab was already open on an earlier model.
+- **`open_model({})` & Watcher Rescan Reference Loss:** Opening the RayLens pane/tab via `open_model({})` or triggering a companion rescan no longer wipes explicitly passed `referenceImage`, `texturesDir`, or `liveStage` (also persisted in `${PLUGIN_DATA}/live_session.json` across server restarts, with real image `width`/`height` headers).
+- **Mirrored Art Trees & Embedded Material PBR Binding:** Added mirrored `Models/ ↔ Textures/Materials/Refs/` directory discovery, Tier-3A-bis direct embedded material-slot matching (`Mat_*` → `T_*_BaseMap/NormalMap/MaskMap/EmissionMap` even before Unity `.mat` files exist), prefixed `.mat` `endsWith` + flat-color PBR material support, and Tier-2 QA/bake artifact filtering (`baked_*`, `qa_*`, `*_sheet*`).
+- **Meshy-Speed Live Polling, 680 KB Chunking & Cross-Reload Texture Cache:** Replaced fixed 1400 ms polling with adaptive `250ms / 700ms / 1800ms` polling + 90 ms watcher debounce + fast `statSync` belt-and-suspenders detection for `.raylens/live_stage.json` (even when `.raylens/` is created mid-session), raised MCP chunks to 680 KB, cached external texture blobs across geometry stage reloads, and avoided redundant external texture re-downloads on self-contained GLBs while keeping disk hot-reload wired up.
+- **Clean Antigravity Side-Pane Tool Metadata & Zero CSP WASM Errors:** Added read-only tool annotations on `open_model`/`control_view`, removed stray inline `resourceUri` metadata from `control_view`/`resolve_pin` so they drive the single open `aux_pane` without spawning duplicate chat cards, and removed eager WASM `MeshoptDecoder` instantiation that triggered strict CSP warnings.
+
 ## [0.2.0] — 2026-12-27
 
 ### Fixed

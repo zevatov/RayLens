@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { Document, NodeIO } from '@gltf-transform/core';
 import { AssetFileWatcher } from '../src/file-watcher.js';
 import { inspectAssetStats } from '../src/asset-inspector.js';
+import { RayLensServerState } from '../src/state.js';
+import { resolveAssetCompanionFiles } from '../src/texture-resolver.js';
 import { detectProjectRoot, scanWorkspaceModels } from '../src/workspace-scanner.js';
 
 function makeBinaryStl(triangles: number): Buffer {
@@ -136,12 +138,15 @@ describe('Asset inspector, workspace scanner, file watcher & raylens_live.py', (
       watcher.setOnChange((ev) => watchEvents.push({ kind: ev.kind, needsCompanionRescan: ev.needsCompanionRescan }));
       watcher.watch(modelPath, [], [], [texDir], stageFile);
 
+      // Let macOS FSEvents settle before writing test files
+      await new Promise((r) => setTimeout(r, 80));
+
       // Trigger live_stage.json write
       fs.writeFileSync(stageFile, JSON.stringify({ status: 'running', label: 'Baking normals', kind: 'texture' }));
       // Trigger new companion texture creation
       fs.writeFileSync(path.join(texDir, 'prop_Normal.png'), Buffer.alloc(32));
 
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 450));
 
       expect(stageEvents.some((e) => e.status === 'running' && e.label === 'Baking normals')).toBe(true);
       expect(watchEvents.some((e) => e.needsCompanionRescan === true)).toBe(true);
@@ -179,6 +184,126 @@ describe('Asset inspector, workspace scanner, file watcher & raylens_live.py', (
       expect(parsed.label).toBe('Stage 2/2 · PBR synced');
       expect(parsed.kind).toBe('texture');
       expect(typeof parsed.updatedAt).toBe('number');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports pre-mesh pending open_model, preserves 2D reference across open_model({}), and propagates cross-tab model switches', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-live-v03-'));
+    const dataDir = path.join(tmp, 'data');
+    const proj = path.join(tmp, 'proj');
+    const state = new RayLensServerState({ dataDir, workspaceRoot: proj });
+    try {
+      fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(proj, '_work', 'stage'), { recursive: true });
+      fs.mkdirSync(path.join(proj, 'Docs', 'Concepts', 'beacon'), { recursive: true });
+
+      // Minimal valid 1x1 PNG header for real dimension check
+      const png1x1 = Buffer.from(
+        '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+        'hex'
+      );
+      const refPath = path.join(proj, 'Docs', 'Concepts', 'beacon', 'APPROVED_beacon_closeup.png');
+      fs.writeFileSync(refPath, png1x1);
+
+      const plannedGlb = path.join(proj, '_work', 'stage', 'Beacon_live.glb');
+
+      // 1. Open planned model BEFORE it exists on disk
+      const pendingOut = await state.openModel({
+        path: plannedGlb,
+        referenceImage: refPath,
+        watchDir: path.join(proj, '_work', 'stage'),
+        stageLabel: 'Stage 1/3 · Blocking',
+      });
+      expect(pendingOut.manifest).not.toBeNull();
+      expect(pendingOut.manifest!.pending).toBe(true);
+      expect(pendingOut.manifest!.autoShowReference).toBe(true);
+      expect(pendingOut.manifest!.references.length).toBe(1);
+      expect(pendingOut.manifest!.references[0].width).toBe(1);
+      expect(pendingOut.manifest!.references[0].height).toBe(1);
+
+      // 2. Simulate Antigravity sidebar/aux_pane calling open_model({}) -> MUST NOT wipe 2D ref or pending state!
+      const emptyOpen = await state.openModel({});
+      expect(emptyOpen.manifest!.assetId).toBe(pendingOut.manifest!.assetId);
+      expect(emptyOpen.manifest!.references.length).toBe(1);
+      expect(emptyOpen.manifest!.references[0].name).toBe('APPROVED_beacon_closeup.png');
+
+      // 3. Export first GLB + promote live, then verify pollState detects cross-tab assetSwitched!
+      await makeMinimalGlb(plannedGlb);
+      const liveOut = await state.openModel({
+        path: plannedGlb,
+        stageLabel: 'Stage 2/3 · Mesh exported',
+      });
+      expect(liveOut.manifest!.pending).toBeUndefined();
+      expect(liveOut.manifest!.stats.triangles).toBe(1);
+      expect(liveOut.manifest!.references.length).toBe(1);
+
+      // Old tab still holding pending assetId polls -> must receive assetSwitched: true + new manifest!
+      const poll = state.pollState({
+        assetId: pendingOut.manifest!.assetId,
+        lastAssetRev: 1,
+        lastSessionSeq: pendingOut.sessionSeq,
+        followLive: true,
+      });
+      expect(poll.assetSwitched).toBe(true);
+      expect(poll.activeAssetId).toBe(liveOut.manifest!.assetId);
+      expect(poll.manifest?.absPath).toBe(plannedGlb);
+    } finally {
+      state.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves mirrored Models/->Textures/ PBR maps, embedded material slots, Docs/Concepts refs, and ignores QA bake sheets', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-mirror-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'ProjectSettings'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'ProjectSettings', 'ProjectVersion.txt'), 'm_EditorVersion: 6000.0.1f1\n');
+
+      const modelDir = path.join(tmp, 'Assets', 'Art', 'Models', 'Zone2', 'Beacon');
+      const texDir = path.join(tmp, 'Assets', 'Art', 'Textures', 'Zone2', 'Beacon');
+      const conceptDir = path.join(tmp, 'Docs', 'Concepts', 'zone2_beacon');
+      const workDir = path.join(tmp, '_work', 'beacon_qa');
+      fs.mkdirSync(modelDir, { recursive: true });
+      fs.mkdirSync(texDir, { recursive: true });
+      fs.mkdirSync(conceptDir, { recursive: true });
+      fs.mkdirSync(workDir, { recursive: true });
+
+      const png1x1 = Buffer.from(
+        '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+        'hex'
+      );
+
+      // Write textures using abbreviated material token (Z2_BCN) matching embedded GLB material Mat_Z2_BCN_Tower!
+      fs.writeFileSync(path.join(texDir, 'T_Z2_BCN_Tower_BaseMap.png'), png1x1);
+      fs.writeFileSync(path.join(texDir, 'T_Z2_BCN_Tower_NormalMap.png'), png1x1);
+      fs.writeFileSync(path.join(texDir, 'T_Z2_BCN_Tower_MaskMap.png'), png1x1);
+      fs.writeFileSync(path.join(conceptDir, 'APPROVED_zone2_beacon_hero.png'), png1x1);
+      // Stray Cycles bake AO next to staging GLB must NOT hijack material resolution!
+      fs.writeFileSync(path.join(workDir, 'baked_tower_ao.png'), png1x1);
+
+      // Build GLB with embedded material Mat_Z2_BCN_Tower
+      const doc = new Document();
+      const buf = doc.createBuffer();
+      const pos = doc.createAccessor().setType('VEC3').setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])).setBuffer(buf);
+      const idx = doc.createAccessor().setType('SCALAR').setArray(new Uint16Array([0, 1, 2])).setBuffer(buf);
+      const mat = doc.createMaterial('Mat_Z2_BCN_Tower');
+      const prim = doc.createPrimitive().setAttribute('POSITION', pos).setIndices(idx).setMaterial(mat);
+      doc.createScene('Scene').addChild(doc.createNode('Root').setMesh(doc.createMesh('Tower').addPrimitive(prim)));
+      const glbBytes = await new NodeIO().writeBinary(doc);
+      const stagingGlb = path.join(workDir, 'Zone2_Beacon_preview.glb');
+      fs.writeFileSync(stagingGlb, glbBytes);
+
+      const res = resolveAssetCompanionFiles(stagingGlb, tmp);
+      expect(res.textures.map((t) => t.name).sort()).toEqual([
+        'T_Z2_BCN_Tower_BaseMap.png',
+        'T_Z2_BCN_Tower_MaskMap.png',
+        'T_Z2_BCN_Tower_NormalMap.png',
+      ]);
+      expect(res.materials.some((m) => m.name === 'Mat_Z2_BCN_Tower')).toBe(true);
+      expect(res.materials.some((m) => m.name === 'baked_tower')).toBe(false);
+      expect(res.references.map((r) => r.name)).toEqual(['APPROVED_zone2_beacon_hero.png']);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

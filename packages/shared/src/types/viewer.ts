@@ -50,6 +50,7 @@ export interface ResolvedTextureAsset {
   relPath: string;
   format: string;
   byteSize: number;
+  mtimeMs?: number;
   originalWidth: number;
   originalHeight: number;
   source: 'unity_mat' | 'folder_heuristic' | 'project_index' | 'embedded';
@@ -120,6 +121,12 @@ export interface AssetManifest {
   defaultTextureTier: TextureQualityTier;
   revision: number;
   preserveCameraView: boolean;
+  /** True when open_model was called BEFORE the first mesh export exists on disk (Meshy-style pre-mesh live stage). */
+  pending?: boolean;
+  /** Optional staging directory watched for newly exported stage meshes while building. */
+  watchDir?: string;
+  /** Hint to open the 2D Reference split view automatically (e.g. when referenceImage is passed or pending). */
+  autoShowReference?: boolean;
   stats: AssetStatsSummary;
   materials: ResolvedMaterialBinding[];
   textures: ResolvedTextureAsset[];
@@ -188,6 +195,11 @@ export interface LiveStageState {
   label: string;
   kind?: 'geometry' | 'texture' | 'stage';
   updatedAt: number;
+  stageSeq?: number;
+  modelPath?: string;
+  previewPath?: string;
+  referenceImage?: string;
+  texturesDir?: string;
 }
 
 export type CameraPresetName =
@@ -264,9 +276,14 @@ export interface OpenModelToolOutput {
   activeProjectRoot?: string;
   initialView?: ViewControlPayload;
   stageLabel?: string;
+  liveStage?: LiveStageState | null;
+  sessionSeq?: number;
 }
 
 export interface PollStateResponse {
+  activeAssetId?: string;
+  assetSwitched?: boolean;
+  sessionSeq?: number;
   assetRevision: number;
   assetChangeKind?: 'none' | 'geometry' | 'texture';
   changedTextureIds?: string[];

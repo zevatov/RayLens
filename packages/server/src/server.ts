@@ -34,11 +34,6 @@ const PANE_META = {
   },
 };
 
-const VIEW_UPDATE_META = {
-  ui: { resourceUri: VIEWER_RESOURCE_URI },
-  'ui/resourceUri': VIEWER_RESOURCE_URI,
-};
-
 const APP_ONLY_META = {
   ui: { visibility: ['app'] },
 };
@@ -102,7 +97,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
   });
 
   const server = new McpServer(
-    { name: 'raylens', version: '0.1.0' },
+    { name: 'raylens', version: '0.3.0' },
     {
       capabilities: {
         resources: {},
@@ -144,24 +139,30 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
   // A. 6 MODEL-VISIBLE TOOLS (compact context, <= 32 KB JSON)
   // ════════════════════════════════════════════════════════════════════════
 
-  // 1. open_model (aux_pane + global + inline entrypoint)
+  // 1. open_model (aux_pane + global entrypoint — supports both existing models AND pre-mesh live sessions!)
   server.registerTool(
     'open_model',
     {
       title: 'RayLens 3D',
       description:
-        'Open a 3D model (.glb, .gltf, .fbx, .obj, .stl) in the RayLens 3D side-pane viewer with auto-resolved Unity/PBR textures, MaskMap channels, 2D references, LODs, animations, and review pins. Call with {} to open the last inspected model or browse workspace models. Re-calling on the same model preserves camera view by default.',
+        'Open a 3D model (.glb, .gltf, .fbx, .obj, .stl) OR start a pre-mesh live modeling session in the RayLens 3D side pane (auto-opens beside chat!). Supports planned output paths that do not exist yet on disk (shows the 2D reference & live stage progress, watches watchDir/target path, and auto-mounts the mesh the instant it is exported). Auto-resolves Unity .mat/.meta GUIDs, mirrored Textures/ trees, embedded material slots, 2D concepts, LODs, animations, and review pins. Call with {} to reopen the active live session without losing references.',
       inputSchema: {
-        path: z.string().optional().describe('Path to 3D file (.glb/.gltf/.fbx/.obj/.stl). Optional; {} opens recent/workspace picker.'),
+        path: z
+          .string()
+          .optional()
+          .describe('Path to 3D file (.glb/.gltf/.fbx/.obj/.stl). May be a planned target path that does not exist yet for pre-mesh live builds.'),
         preserveCameraView: z.boolean().optional().describe('Keep current camera pose when reloading the same model (default: true on same file).'),
-        referenceImage: z.string().optional().describe('Optional path to a 2D concept/reference image to display alongside the 3D model.'),
+        referenceImage: z.string().optional().describe('Path to a 2D concept/reference image to display automatically in Split 1:1 alongside the 3D model.'),
         texturesDir: z.string().optional().describe('Optional folder containing external PBR textures or Unity .mat files for this model.'),
-        stageLabel: z.string().optional().describe('Optional live stage label shown in the viewport during iterative edits (e.g. "Stage 2/3 · Bevels refined").'),
+        watchDir: z.string().optional().describe('Optional staging folder to watch for newly exported stage meshes during a live build.'),
+        stageLabel: z.string().optional().describe('Optional live stage label shown in the viewport during iterative edits (e.g. "Stage 1/4 · Blocking tower shell").'),
+        autoShowReference: z.boolean().optional().describe('Automatically open the 2D reference split pane when a reference image is present (default: true when referenceImage is passed).'),
         renderMode: z.enum(['lit', 'clay', 'matcap', 'unlit', 'uv_checker', 'backface', 'xray']).optional(),
         lightPreset: z.enum(['unity_urp', 'sunset', 'night', 'studio', 'overcast']).optional(),
         focusPinId: z.string().optional().describe('Optional pin ID (e.g. pin_001) to fly the camera to immediately.'),
         loaderMode: z.enum(['auto', 'glb_cache', 'direct_fbx']).optional().describe('FBX loading strategy (default: auto).'),
       },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
       _meta: PANE_META,
     },
     async (args) => {
@@ -179,7 +180,9 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         preserveCameraView: args.preserveCameraView,
         referenceImage: args.referenceImage,
         texturesDir: args.texturesDir,
+        watchDir: args.watchDir,
         stageLabel: args.stageLabel,
+        autoShowReference: args.autoShowReference,
         loaderMode: args.loaderMode as LoaderStrategy | undefined,
         initialView,
         openedBy: 'agent',
@@ -194,6 +197,19 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
       }
 
       const m = output.manifest;
+      if (m.pending) {
+        const summaryLines = [
+          `Started live RayLens 3D staging session for **${m.name}** (\`${m.relPath}\`, waiting for first export).`,
+          `- Watching: \`${m.watchDir || path.dirname(m.absPath)}\` + \`.raylens/live_stage.json\``,
+          `- 2D Reference(s): ${m.references.length}${m.references.length > 0 ? ` (${m.references[0].name})` : ''}`,
+          `- Live Stage: ${args.stageLabel || 'Waiting for first blocking export…'}`,
+        ];
+        return {
+          content: [{ type: 'text', text: summaryLines.join('\n') }],
+          structuredContent: output as unknown as Record<string, unknown>,
+        };
+      }
+
       const boundsStr = m.stats.boundsMeters
         ? `${m.stats.boundsMeters[0]}×${m.stats.boundsMeters[1]}×${m.stats.boundsMeters[2]}m`
         : 'computed on load';
@@ -358,7 +374,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
           .optional()
           .describe('Optional live activity badge shown on the viewport while editing (pass null or "" to clear).'),
       },
-      _meta: VIEW_UPDATE_META,
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
     async (args) => {
       const payload: ViewControlPayload = {
@@ -458,7 +474,6 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
           .describe('When true, captures AFTER from the pin exact camera pose in the open viewer and stitches BEFORE | AFTER.'),
         archiveResolved: z.boolean().optional().describe('Archive all approved/wontfix pins to .raylens/archive.jsonl.'),
       },
-      _meta: VIEW_UPDATE_META,
     },
     async (args) => {
       const store = state.getActivePinStore();
@@ -539,7 +554,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         assetId: z.string(),
         lodIndex: z.number().int().min(0).optional(),
         chunkIndex: z.number().int().min(0),
-        chunkSize: z.number().int().min(65536).max(524288).optional(),
+        chunkSize: z.number().int().min(65536).max(716800).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -563,7 +578,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         kind: z.enum(['texture', 'reference', 'capture']).optional(),
         maxSize: z.number().int().min(0).max(8192).optional(),
         chunkIndex: z.number().int().min(0).optional(),
-        chunkSize: z.number().int().min(65536).max(524288).optional(),
+        chunkSize: z.number().int().min(65536).max(716800).optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -597,13 +612,15 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
   server.registerTool(
     'app_poll_state',
     {
-      description: 'App-only: lightweight heartbeat for file-watch live-reload, theme updates, and control_view commands.',
+      description: 'App-only: lightweight heartbeat for instant model switching, pending-model promotion, file-watch live-reload, theme updates, and control_view commands.',
       inputSchema: {
         assetId: z.string().optional(),
         lastAssetRev: z.number().int().optional(),
         lastThemeRev: z.number().int().optional(),
         lastCmdId: z.number().int().optional(),
         lastPinsRev: z.number().int().optional(),
+        lastSessionSeq: z.number().int().optional(),
+        followLive: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },

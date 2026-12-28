@@ -1,6 +1,6 @@
 {
   "name": "@raylens/viewer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",
-    "@raylens/shared": "0.2.0",
+    "@raylens/shared": "0.3.0",
     "lucide-preact": "^1.96.0",
     "preact": "^10.29.8",
     "three": "^0.188.0",

@@ -46,7 +46,7 @@ export class McpAppBridge {
 
   constructor(themeEngine: ThemeEngine) {
     this.themeEngine = themeEngine;
-    this.app = new App({ name: 'RayLens', version: '0.1.0' }, {});
+    this.app = new App({ name: 'RayLens', version: '0.3.0' }, {});
   }
 
   public getCapabilities(): HostCapabilityFlags {
@@ -227,13 +227,14 @@ export class McpAppBridge {
     lodIndex: number,
     onProgress?: (loaded: number, total: number) => void
   ): Promise<{ bytes: Uint8Array; format: AssetManifest['loadFormat'] }> {
+    const CHUNK = 680 * 1024;
     const first = await this.callTool<{
       chunkIndex: number;
       totalChunks: number;
       totalBytes: number;
       format: AssetManifest['loadFormat'];
       base64: string;
-    }>('app_fetch_asset_chunk', { assetId, lodIndex, chunkIndex: 0, chunkSize: 512 * 1024 });
+    }>('app_fetch_asset_chunk', { assetId, lodIndex, chunkIndex: 0, chunkSize: CHUNK });
 
     const parts: Uint8Array[] = new Array(first.totalChunks);
     parts[0] = base64ToBytes(first.base64);
@@ -249,7 +250,7 @@ export class McpAppBridge {
             assetId,
             lodIndex,
             chunkIndex: idx,
-            chunkSize: 512 * 1024,
+            chunkSize: CHUNK,
           });
           parts[idx] = base64ToBytes(ch.base64);
           loadedBytes += parts[idx].byteLength;
@@ -281,6 +282,7 @@ export class McpAppBridge {
     originalHeight: number;
     absPath: string;
   }> {
+    const CHUNK = 680 * 1024;
     const first = await this.callTool<{
       mimeType: string;
       width: number;
@@ -297,7 +299,7 @@ export class McpAppBridge {
       kind: options.kind ?? 'texture',
       maxSize: options.maxSize ?? 2048,
       chunkIndex: 0,
-      chunkSize: 512 * 1024,
+      chunkSize: CHUNK,
     });
 
     const parts: Uint8Array[] = new Array(first.totalChunks);
@@ -313,7 +315,7 @@ export class McpAppBridge {
             kind: options.kind ?? 'texture',
             maxSize: options.maxSize ?? 2048,
             chunkIndex: idx,
-            chunkSize: 512 * 1024,
+            chunkSize: CHUNK,
           });
           parts[idx] = base64ToBytes(ch.base64);
         })
@@ -339,6 +341,8 @@ export class McpAppBridge {
     lastThemeRev?: number;
     lastCmdId?: number;
     lastPinsRev?: number;
+    lastSessionSeq?: number;
+    followLive?: boolean;
   }): Promise<PollStateResponse> {
     return this.callTool<PollStateResponse>('app_poll_state', params);
   }

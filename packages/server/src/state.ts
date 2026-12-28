@@ -24,8 +24,9 @@ import type {
 } from '@raylens/shared';
 import { inspectAssetStats } from './asset-inspector.js';
 import { FbxGlbCache } from './fbx-cache.js';
-import { AssetFileWatcher } from './file-watcher.js';
+import { AssetFileWatcher, readLiveStageFileSync } from './file-watcher.js';
 import { loadResizedTextureBuffer } from './image-composer.js';
+import { readImageDimensionsSync } from './image-header.js';
 import { PinStore } from './pin-store.js';
 import { PrismThemeSync } from './prism-theme-sync.js';
 import { clearProjectTextureIndexCache, resolveAssetCompanionFiles } from './texture-resolver.js';
@@ -41,16 +42,29 @@ interface StoredRecentRecord {
   openedBy: 'agent' | 'user';
 }
 
+interface StoredLiveSession {
+  activePath: string;
+  referenceImages: string[];
+  texturesDir?: string;
+  watchDir?: string;
+  stageLabel?: string;
+  updatedAt: number;
+}
+
 interface LoadedAssetContext {
   manifest: AssetManifest;
   loadPath: string;
   loadFormat: ModelFormat;
+  lastModelMtimeMs: number;
   lodLoadPaths: Map<number, { loadPath: string; loadFormat: ModelFormat }>;
   texturesById: Map<string, ResolvedTextureAsset>;
   referencesById: Map<string, ResolvedReferenceAsset>;
+  explicitReferences: ResolvedReferenceAsset[];
   watchedMatPaths: string[];
   watchedTextureDirs: string[];
   texturesDirOverride?: string;
+  watchDir?: string;
+  autoShowReference?: boolean;
   stripExternalImages: boolean;
   pinStore: PinStore;
 }
@@ -79,12 +93,17 @@ export class RayLensServerState {
   private active: LoadedAssetContext | null = null;
   private defaultPinStore: PinStore;
   private commandSeq = 0;
+  private sessionSeq = 0;
   private readonly commands: ViewportCommand[] = [];
   private readonly pendingCaptures = new Map<string, PendingCaptureWaiter>();
   private readonly textureCache = new Map<string, CachedTexturePayload>();
   private recentRecords: StoredRecentRecord[] = [];
   private readonly recentJsonPath: string;
+  private readonly liveSessionJsonPath: string;
   private liveStage: LiveStageState | null = null;
+  private lastStageFileMtimeMs = 0;
+  private lastStageProcessedSeq = 0;
+  private promotingStage = false;
 
   constructor(options: { dataDir?: string; workspaceRoot?: string; prismConfigPath?: string } = {}) {
     this.dataDir = path.resolve(
@@ -92,6 +111,7 @@ export class RayLensServerState {
     );
     this.workspaceRoot = path.resolve(options.workspaceRoot || process.cwd());
     this.recentJsonPath = path.join(this.dataDir, 'recent.json');
+    this.liveSessionJsonPath = path.join(this.dataDir, 'live_session.json');
     this.prismSync = new PrismThemeSync(options.prismConfigPath);
     this.fbxCache = new FbxGlbCache(path.join(this.dataDir, 'cache'));
     this.fileWatcher = new AssetFileWatcher();
@@ -100,13 +120,37 @@ export class RayLensServerState {
     this.loadRecent();
 
     this.fileWatcher.setOnLiveStage((stage) => {
-      this.liveStage = stage;
+      this.handleIncomingLiveStage(stage);
     });
 
     this.fileWatcher.setOnChange((ev) => {
       if (!this.active) return;
       const cur = this.active;
+
+      // If a pending model (or newly exported model in watchDir) just appeared on disk, promote live!
+      if (ev.discoveredModelPath && (cur.manifest.pending || cur.watchDir)) {
+        if (fs.existsSync(ev.discoveredModelPath)) {
+          const st = fs.statSync(ev.discoveredModelPath);
+          if (st.isFile() && st.size > 0) {
+            void this.promoteOrSwitchModel(ev.discoveredModelPath, {
+              stageLabel: this.liveStage?.label || `Live export · ${path.basename(ev.discoveredModelPath)}`,
+              kind: 'geometry',
+            });
+            return;
+          }
+        }
+      }
+
+      if (cur.manifest.pending) return;
+
       cur.manifest.revision = ev.revision;
+      try {
+        if (fs.existsSync(cur.manifest.absPath)) {
+          cur.lastModelMtimeMs = fs.statSync(cur.manifest.absPath).mtimeMs;
+        }
+      } catch {
+        // ignore
+      }
 
       // Clear cached resized textures on texture edits
       for (const texId of ev.changedTextureIds) {
@@ -115,26 +159,41 @@ export class RayLensServerState {
         }
       }
 
-      // If new companion textures or .mat files appeared/changed, re-resolve immediately!
+      // If new companion textures or .mat files appeared/changed, re-resolve immediately while preserving explicit 2D refs!
       if (ev.needsCompanionRescan) {
         clearProjectTextureIndexCache();
         try {
+          const prevDirCount = cur.watchedTextureDirs.length;
           const companions = resolveAssetCompanionFiles(
             cur.manifest.absPath,
             cur.manifest.projectRoot,
             { texturesDir: cur.texturesDirOverride }
           );
+          const mergedRefs = this.mergeReferences(cur.explicitReferences, companions.references);
           cur.manifest.materials = companions.materials;
           cur.manifest.textures = companions.textures;
-          cur.manifest.references = companions.references;
+          cur.manifest.references = mergedRefs;
           cur.manifest.lods = companions.lods;
           cur.texturesById.clear();
           for (const t of companions.textures) cur.texturesById.set(t.id, t);
           cur.referencesById.clear();
-          for (const r of companions.references) cur.referencesById.set(r.id, r);
+          for (const r of mergedRefs) cur.referencesById.set(r.id, r);
           cur.watchedMatPaths = companions.watchedMatPaths;
           cur.watchedTextureDirs = companions.watchedTextureDirs;
           cur.stripExternalImages = this.shouldStripFbxImages(companions);
+
+          // If new texture directories appeared, re-attach watchers cleanly
+          if (cur.watchedTextureDirs.length > prevDirCount) {
+            const liveStageFile = path.join(cur.manifest.projectRoot, '.raylens', 'live_stage.json');
+            this.fileWatcher.watch(
+              cur.manifest.absPath,
+              companions.textures,
+              companions.watchedMatPaths,
+              companions.watchedTextureDirs,
+              liveStageFile,
+              { pending: false, watchDir: cur.watchDir }
+            );
+          }
         } catch {
           // keep previous companion state if transient FS race
         }
@@ -177,6 +236,123 @@ export class RayLensServerState {
           });
       }
     });
+  }
+
+  private buildExplicitReference(absPath: string, projectRoot: string): ResolvedReferenceAsset | null {
+    try {
+      const resolved = path.resolve(absPath);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+      const stat = fs.statSync(resolved);
+      const dims = readImageDimensionsSync(resolved);
+      return {
+        id: `ref_${crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 10)}`,
+        name: path.basename(resolved),
+        absPath: resolved,
+        relPath: path.relative(projectRoot, resolved).split(path.sep).join('/'),
+        width: dims.width,
+        height: dims.height,
+        byteSize: stat.size,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private mergeReferences(
+    explicit: ResolvedReferenceAsset[],
+    discovered: ResolvedReferenceAsset[]
+  ): ResolvedReferenceAsset[] {
+    const out: ResolvedReferenceAsset[] = [];
+    const seen = new Set<string>();
+    for (const r of [...explicit, ...discovered]) {
+      const key = path.resolve(r.absPath).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(r);
+    }
+    return out;
+  }
+
+  private handleIncomingLiveStage(stage: LiveStageState): void {
+    this.liveStage = stage;
+    const cur = this.active;
+    if (!cur) return;
+
+    // Attach newly announced referenceImage on the fly
+    if (stage.referenceImage) {
+      const refAbs = path.isAbsolute(stage.referenceImage)
+        ? stage.referenceImage
+        : path.resolve(cur.manifest.projectRoot, stage.referenceImage);
+      const built = this.buildExplicitReference(refAbs, cur.manifest.projectRoot);
+      if (built && !cur.referencesById.has(built.id)) {
+        cur.explicitReferences = this.mergeReferences([built], cur.explicitReferences);
+        cur.manifest.references = this.mergeReferences(cur.explicitReferences, cur.manifest.references);
+        cur.referencesById.set(built.id, built);
+        cur.manifest.autoShowReference = true;
+      }
+    }
+
+    // Determine target preview/model file announced by live_stage.json
+    const candidateRaw = stage.previewPath || stage.modelPath;
+    if (!candidateRaw) return;
+    const candidateAbs = path.isAbsolute(candidateRaw)
+      ? path.resolve(candidateRaw)
+      : path.resolve(cur.manifest.projectRoot, candidateRaw);
+    const ext = path.extname(candidateAbs).toLowerCase();
+    if (!MODEL_EXTS.has(ext)) return;
+
+    try {
+      if (!fs.existsSync(candidateAbs)) return;
+      const st = fs.statSync(candidateAbs);
+      if (!st.isFile() || st.size === 0) return;
+
+      const isDifferentFile = path.resolve(cur.manifest.absPath) !== candidateAbs;
+      const stageSeq = stage.stageSeq ?? stage.updatedAt;
+
+      if (cur.manifest.pending || (isDifferentFile && stage.status === 'synced' && stageSeq > this.lastStageProcessedSeq)) {
+        this.lastStageProcessedSeq = stageSeq;
+        void this.promoteOrSwitchModel(candidateAbs, {
+          stageLabel: stage.label || `Stage synced · ${path.basename(candidateAbs)}`,
+          texturesDir: stage.texturesDir,
+          referenceImage: stage.referenceImage,
+          kind: stage.kind ?? 'geometry',
+        });
+      } else if (!isDifferentFile && st.mtimeMs > cur.lastModelMtimeMs + 1) {
+        cur.lastModelMtimeMs = st.mtimeMs;
+        const ev = this.fileWatcher.bumpRevision({ kind: 'geometry', changedTextureIds: [] });
+        cur.manifest.revision = ev.revision;
+      }
+    } catch {
+      // ignore transient FS error
+    }
+  }
+
+  private async promoteOrSwitchModel(
+    targetAbs: string,
+    opts: { stageLabel?: string; texturesDir?: string; referenceImage?: string; kind?: LiveStageState['kind'] } = {}
+  ): Promise<void> {
+    if (this.promotingStage) return;
+    this.promotingStage = true;
+    try {
+      const prev = this.active;
+      const preservedRef = opts.referenceImage || prev?.explicitReferences[0]?.absPath;
+      const preservedTexDir = opts.texturesDir || prev?.texturesDirOverride;
+      const preservedWatchDir = prev?.watchDir;
+      await this.openModel({
+        path: targetAbs,
+        preserveCameraView: prev ? !prev.manifest.pending : false,
+        referenceImage: preservedRef,
+        texturesDir: preservedTexDir,
+        watchDir: preservedWatchDir,
+        stageLabel: opts.stageLabel,
+        autoShowReference: prev?.autoShowReference,
+        openedBy: 'agent',
+      });
+    } catch {
+      // ignore transient race if file is still being flushed
+    } finally {
+      this.promotingStage = false;
+    }
   }
 
   private shouldStripFbxImages(companions: {
@@ -431,36 +607,103 @@ export class RayLensServerState {
     preserveCameraView?: boolean;
     referenceImage?: string;
     texturesDir?: string;
+    watchDir?: string;
     stageLabel?: string;
+    autoShowReference?: boolean;
     loaderMode?: LoaderStrategy;
     initialView?: ViewControlPayload;
     openedBy?: 'agent' | 'user';
   } = {}): Promise<OpenModelToolOutput> {
     const theme = this.getThemeProfile();
     const openedBy = args.openedBy ?? 'agent';
+    const hasExplicitOverrides = Boolean(
+      args.path || args.referenceImage || args.texturesDir || args.watchDir || args.stageLabel || args.loaderMode
+    );
+
+    // CRITICAL FIX: When Antigravity opens the side pane or sidebar tab via open_model({}),
+    // return the already-active live session WITHOUT wiping explicit 2D references, texturesDir, or liveStage!
+    if (!hasExplicitOverrides && this.active) {
+      const cur = this.active;
+      const stillValid = cur.manifest.pending || fs.existsSync(cur.manifest.absPath);
+      if (stillValid) {
+        const pins = cur.pinStore.listPins({ status: 'all', modelPath: cur.manifest.relPath }).matched;
+        const recentModels = this.listWorkspaceModels({ directory: cur.manifest.projectRoot, limit: 25 });
+        const projectRecentModels = this.getRecentModels({ projectRoot: cur.manifest.projectRoot, limit: 15 });
+        const allRecentModels = this.getRecentModels({ limit: 15 });
+        return {
+          manifest: cur.manifest,
+          theme,
+          pins,
+          recentModels,
+          projectRecentModels,
+          allRecentModels,
+          workspaceRoot: this.workspaceRoot,
+          activeProjectRoot: cur.manifest.projectRoot,
+          initialView: args.initialView,
+          liveStage: this.getLiveStage(),
+          sessionSeq: this.sessionSeq,
+        };
+      }
+    }
+
     let targetAbs: string | null = null;
+    let isPendingTarget = false;
+    let restoredSession: StoredLiveSession | null = null;
 
     if (args.path) {
       targetAbs = this.resolveModelPath(args.path);
       if (!targetAbs) {
-        throw new Error(`3D model not found or unsupported format: "${args.path}"`);
+        // Meshy-style Pre-Mesh Live Session: allow opening a planned .glb/.fbx/.obj/.stl BEFORE it exists on disk!
+        const trimmed = args.path.trim().replace(/^file:\/\//i, '');
+        const decoded = trimmed.startsWith('/') ? decodeURIComponent(trimmed) : trimmed;
+        const candidateAbs = path.isAbsolute(decoded)
+          ? path.resolve(decoded)
+          : path.resolve(this.active?.manifest.projectRoot || this.workspaceRoot, decoded);
+        const ext = path.extname(candidateAbs).toLowerCase();
+        if (MODEL_EXTS.has(ext)) {
+          targetAbs = candidateAbs;
+          isPendingTarget = true;
+        } else {
+          throw new Error(`3D model not found or unsupported format: "${args.path}"`);
+        }
       }
-    } else if (this.active && fs.existsSync(this.active.manifest.absPath)) {
+    } else if (args.referenceImage || args.watchDir || args.stageLabel) {
+      // Pre-Mesh Live Session started purely from a 2D reference or watchDir before even picking a filename!
+      const baseDir = args.watchDir
+        ? path.isAbsolute(args.watchDir)
+          ? path.resolve(args.watchDir)
+          : path.resolve(this.workspaceRoot, args.watchDir)
+        : args.referenceImage
+          ? path.dirname(
+              path.isAbsolute(args.referenceImage)
+                ? path.resolve(args.referenceImage)
+                : path.resolve(this.workspaceRoot, args.referenceImage)
+            )
+          : this.getActiveProjectRoot();
+      targetAbs = path.join(baseDir, 'live_preview.glb');
+      isPendingTarget = !fs.existsSync(targetAbs);
+    } else if (this.active && (this.active.manifest.pending || fs.existsSync(this.active.manifest.absPath))) {
       targetAbs = this.active.manifest.absPath;
+      isPendingTarget = Boolean(this.active.manifest.pending);
     } else {
-      for (const rec of this.recentRecords) {
-        if (fs.existsSync(rec.absPath)) {
-          targetAbs = rec.absPath;
-          break;
+      restoredSession = this.loadLiveSession();
+      if (restoredSession?.activePath && fs.existsSync(restoredSession.activePath)) {
+        targetAbs = restoredSession.activePath;
+      } else {
+        for (const rec of this.recentRecords) {
+          if (fs.existsSync(rec.absPath)) {
+            targetAbs = rec.absPath;
+            break;
+          }
         }
       }
     }
 
     if (!targetAbs) {
       const activeProjectRoot = this.getActiveProjectRoot();
-      const recentModels = this.listWorkspaceModels({ directory: activeProjectRoot, limit: 60 });
-      const projectRecentModels = this.getRecentModels({ projectRoot: activeProjectRoot, limit: 30 });
-      const allRecentModels = this.getRecentModels({ limit: 40 });
+      const recentModels = this.listWorkspaceModels({ directory: activeProjectRoot, limit: 25 });
+      const projectRecentModels = this.getRecentModels({ projectRoot: activeProjectRoot, limit: 15 });
+      const allRecentModels = this.getRecentModels({ limit: 15 });
       return {
         manifest: null,
         theme,
@@ -471,56 +714,73 @@ export class RayLensServerState {
         workspaceRoot: this.workspaceRoot,
         activeProjectRoot,
         initialView: args.initialView,
+        liveStage: this.getLiveStage(),
+        sessionSeq: this.sessionSeq,
       };
     }
 
-    const isSameModel = this.active?.manifest.absPath === targetAbs;
+    const isSamePath = this.active?.manifest.absPath === targetAbs;
+    const isSameModel = isSamePath && !this.active?.manifest.pending;
     const preserveCameraView = args.preserveCameraView ?? isSameModel;
     const loaderMode: LoaderStrategy = args.loaderMode ?? 'auto';
 
-    const ext = path.extname(targetAbs).toLowerCase().slice(1) as ModelFormat;
-    const stat = fs.statSync(targetAbs);
-    const projectRoot = detectProjectRoot(targetAbs);
+    const ext = (path.extname(targetAbs).toLowerCase().slice(1) || 'glb') as ModelFormat;
+    const stat = !isPendingTarget && fs.existsSync(targetAbs) ? fs.statSync(targetAbs) : null;
+    const projectRoot = detectProjectRoot(
+      isPendingTarget ? args.watchDir || args.referenceImage || targetAbs : targetAbs
+    );
     const relPath = path.relative(projectRoot, targetAbs).split(path.sep).join('/');
     const pinStore = new PinStore(projectRoot);
 
+    const effectiveTexturesDirInput =
+      args.texturesDir ||
+      (isSamePath ? this.active?.texturesDirOverride : undefined) ||
+      (restoredSession?.activePath === targetAbs ? restoredSession.texturesDir : undefined);
     let resolvedTexturesDir: string | undefined;
-    if (args.texturesDir) {
-      const cand = path.isAbsolute(args.texturesDir)
-        ? args.texturesDir
-        : path.resolve(projectRoot, args.texturesDir);
+    if (effectiveTexturesDirInput) {
+      const cand = path.isAbsolute(effectiveTexturesDirInput)
+        ? effectiveTexturesDirInput
+        : path.resolve(projectRoot, effectiveTexturesDirInput);
       if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
         resolvedTexturesDir = cand;
       }
     }
 
-    // Refresh project-wide Tier-3 texture index on explicit openModel so newly created maps/materials are always visible
+    const effectiveWatchDirInput =
+      args.watchDir ||
+      (isSamePath ? this.active?.watchDir : undefined) ||
+      (restoredSession?.activePath === targetAbs ? restoredSession.watchDir : undefined);
+    const resolvedWatchDir = effectiveWatchDirInput
+      ? path.isAbsolute(effectiveWatchDirInput)
+        ? path.resolve(effectiveWatchDirInput)
+        : path.resolve(projectRoot, effectiveWatchDirInput)
+      : undefined;
+
+    // Refresh project-wide Tier-3 texture & concept index on explicit openModel so newly created maps/refs are always visible
     clearProjectTextureIndexCache();
 
     const companions = resolveAssetCompanionFiles(targetAbs, projectRoot, {
       texturesDir: resolvedTexturesDir,
     });
 
-    if (args.referenceImage) {
-      const refAbs = path.isAbsolute(args.referenceImage)
-        ? args.referenceImage
-        : path.resolve(projectRoot, args.referenceImage);
-      if (fs.existsSync(refAbs) && fs.statSync(refAbs).isFile()) {
-        const already = companions.references.some((r) => r.absPath === refAbs);
-        if (!already) {
-          const rStat = fs.statSync(refAbs);
-          companions.references.unshift({
-            id: `ref_${crypto.createHash('sha1').update(refAbs).digest('hex').slice(0, 10)}`,
-            name: path.basename(refAbs),
-            absPath: refAbs,
-            relPath: path.relative(projectRoot, refAbs).split(path.sep).join('/'),
-            width: 0,
-            height: 0,
-            byteSize: rStat.size,
-          });
-        }
+    // Preserve explicit 2D references across reloads, pending->live promotions & restarts
+    const explicitReferences: ResolvedReferenceAsset[] = [];
+    const candidateRefInputs: string[] = [];
+    if (args.referenceImage) candidateRefInputs.push(args.referenceImage);
+    if (isSamePath && this.active?.explicitReferences.length) {
+      for (const r of this.active.explicitReferences) candidateRefInputs.push(r.absPath);
+    }
+    if (restoredSession?.activePath === targetAbs && restoredSession.referenceImages?.length) {
+      for (const r of restoredSession.referenceImages) candidateRefInputs.push(r);
+    }
+    for (const rawRef of candidateRefInputs) {
+      const refAbs = path.isAbsolute(rawRef) ? rawRef : path.resolve(projectRoot, rawRef);
+      const built = this.buildExplicitReference(refAbs, projectRoot);
+      if (built && !explicitReferences.some((e) => e.absPath === built.absPath)) {
+        explicitReferences.push(built);
       }
     }
+    const mergedReferences = this.mergeReferences(explicitReferences, companions.references);
 
     let loadPath = targetAbs;
     let loadFormat: ModelFormat = ext;
@@ -529,7 +789,7 @@ export class RayLensServerState {
     let conversionMessage: string | undefined;
     const stripExternalImages = this.shouldStripFbxImages(companions);
 
-    if (ext === 'fbx') {
+    if (!isPendingTarget && ext === 'fbx') {
       const prep = await this.fbxCache.prepareFbx(targetAbs, loaderMode, stripExternalImages);
       loadPath = prep.loadPath;
       loadFormat = prep.loadFormat;
@@ -538,21 +798,30 @@ export class RayLensServerState {
       conversionMessage = prep.conversionMessage;
     }
 
-    const loadByteSize = fs.existsSync(loadPath) ? fs.statSync(loadPath).size : stat.size;
-    const stats = await inspectAssetStats(targetAbs, ext, loadPath, loadFormat);
+    const loadByteSize = !isPendingTarget && fs.existsSync(loadPath) ? fs.statSync(loadPath).size : (stat?.size ?? 0);
+    const stats = isPendingTarget
+      ? { triangles: 0, vertices: 0, meshes: 0, materials: 0, bones: 0, animations: [] as string[] }
+      : await inspectAssetStats(targetAbs, ext, loadPath, loadFormat);
 
     const largeTexCount = companions.textures.filter((t) => t.byteSize > 4 * 1024 * 1024).length;
     const defaultTextureTier: TextureQualityTier = largeTexCount >= 1 ? '2k' : 'native';
 
     const assetId = `asset_${crypto
       .createHash('sha1')
-      .update(`${targetAbs}|${stat.mtimeMs}|${loadFormat}|${loaderMode}|${companions.textures.length}`)
+      .update(
+        `${targetAbs}|${isPendingTarget ? 'pending' : stat?.mtimeMs ?? 0}|${loadFormat}|${loaderMode}|${companions.textures.length}|${mergedReferences.length}`
+      )
       .digest('hex')
       .slice(0, 12)}`;
 
     const pinSummary = pinStore.listPins({ status: 'all', modelPath: relPath });
     const allModelPins = pinSummary.matched;
     const openPinCount = allModelPins.filter((p) => p.status === 'open' || p.status === 'in_progress').length;
+
+    const autoShowReference =
+      args.autoShowReference !== undefined
+        ? args.autoShowReference
+        : Boolean(args.referenceImage) || (isPendingTarget && mergedReferences.length > 0);
 
     const manifest: AssetManifest = {
       assetId,
@@ -562,7 +831,7 @@ export class RayLensServerState {
       projectRoot,
       format: ext,
       loadFormat,
-      byteSize: stat.size,
+      byteSize: stat?.size ?? 0,
       loadByteSize,
       convertedFromFbx,
       conversionStatus,
@@ -572,10 +841,13 @@ export class RayLensServerState {
       defaultTextureTier,
       revision: 1,
       preserveCameraView,
+      pending: isPendingTarget || undefined,
+      watchDir: resolvedWatchDir,
+      autoShowReference: autoShowReference || undefined,
       stats,
       materials: companions.materials,
       textures: companions.textures,
-      references: companions.references,
+      references: mergedReferences,
       lods: companions.lods,
       openPinCount,
       totalPinCount: allModelPins.length,
@@ -584,20 +856,27 @@ export class RayLensServerState {
     const texturesById = new Map<string, ResolvedTextureAsset>();
     for (const t of companions.textures) texturesById.set(t.id, t);
     const referencesById = new Map<string, ResolvedReferenceAsset>();
-    for (const r of companions.references) referencesById.set(r.id, r);
+    for (const r of mergedReferences) referencesById.set(r.id, r);
     const lodLoadPaths = new Map<number, { loadPath: string; loadFormat: ModelFormat }>();
-    lodLoadPaths.set(0, { loadPath, loadFormat });
+    if (!isPendingTarget) {
+      lodLoadPaths.set(0, { loadPath, loadFormat });
+    }
 
+    this.sessionSeq += 1;
     this.active = {
       manifest,
       loadPath,
       loadFormat,
+      lastModelMtimeMs: stat?.mtimeMs ?? 0,
       lodLoadPaths,
       texturesById,
       referencesById,
+      explicitReferences,
       watchedMatPaths: companions.watchedMatPaths,
       watchedTextureDirs: companions.watchedTextureDirs,
       texturesDirOverride: resolvedTexturesDir,
+      watchDir: resolvedWatchDir,
+      autoShowReference,
       stripExternalImages,
       pinStore,
     };
@@ -608,22 +887,41 @@ export class RayLensServerState {
       companions.textures,
       companions.watchedMatPaths,
       companions.watchedTextureDirs,
-      liveStageFile
+      liveStageFile,
+      { pending: isPendingTarget, watchDir: resolvedWatchDir }
     );
-    this.recordRecent(targetAbs, projectRoot, openedBy);
+    if (!isPendingTarget) {
+      this.recordRecent(targetAbs, projectRoot, openedBy);
+    }
 
     if (args.stageLabel) {
       this.liveStage = {
-        status: 'synced',
+        status: isPendingTarget ? 'running' : 'synced',
         label: args.stageLabel,
-        kind: 'geometry',
+        kind: isPendingTarget ? 'stage' : 'geometry',
+        updatedAt: Date.now(),
+      };
+    } else if (isPendingTarget) {
+      this.liveStage = {
+        status: 'running',
+        label: `Waiting for ${path.basename(targetAbs)}…`,
+        kind: 'stage',
         updatedAt: Date.now(),
       };
     }
 
-    const recentModels = this.listWorkspaceModels({ directory: projectRoot, limit: 60 });
-    const projectRecentModels = this.getRecentModels({ projectRoot, limit: 30 });
-    const allRecentModels = this.getRecentModels({ limit: 40 });
+    this.saveLiveSession({
+      activePath: targetAbs,
+      referenceImages: explicitReferences.map((r) => r.absPath),
+      texturesDir: resolvedTexturesDir,
+      watchDir: resolvedWatchDir,
+      stageLabel: args.stageLabel,
+      updatedAt: Date.now(),
+    });
+
+    const recentModels = this.listWorkspaceModels({ directory: projectRoot, limit: 25 });
+    const projectRecentModels = this.getRecentModels({ projectRoot, limit: 15 });
+    const allRecentModels = this.getRecentModels({ limit: 15 });
 
     return {
       manifest,
@@ -636,6 +934,8 @@ export class RayLensServerState {
       activeProjectRoot: projectRoot,
       initialView: args.initialView,
       stageLabel: args.stageLabel,
+      liveStage: this.getLiveStage(),
+      sessionSeq: this.sessionSeq,
     };
   }
 
@@ -675,7 +975,7 @@ export class RayLensServerState {
       this.active.lodLoadPaths.set(lodIndex, target);
     }
 
-    const chunkSize = Math.max(64 * 1024, Math.min(args.chunkSize ?? 512 * 1024, 512 * 1024));
+    const chunkSize = Math.max(64 * 1024, Math.min(args.chunkSize ?? 680 * 1024, 700 * 1024));
     const st = fs.statSync(target.loadPath);
     const totalBytes = st.size;
     const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkSize));
@@ -767,7 +1067,7 @@ export class RayLensServerState {
       }
     }
 
-    const chunkSize = Math.max(64 * 1024, Math.min(args.chunkSize ?? 512 * 1024, 512 * 1024));
+    const chunkSize = Math.max(64 * 1024, Math.min(args.chunkSize ?? 680 * 1024, 700 * 1024));
     const totalChunks = Math.max(1, Math.ceil(payload.buffer.length / chunkSize));
     const idx = Math.max(0, Math.min(args.chunkIndex ?? 0, totalChunks - 1));
     const slice = payload.buffer.subarray(idx * chunkSize, (idx + 1) * chunkSize);
@@ -793,15 +1093,87 @@ export class RayLensServerState {
     lastThemeRev?: number;
     lastCmdId?: number;
     lastPinsRev?: number;
+    lastSessionSeq?: number;
+    followLive?: boolean;
   }): PollStateResponse {
     this.prismSync.reload();
+
+    // Belt-and-suspenders fast stat check (<0.05ms): catch .raylens/live_stage.json AND atomic model writes
+    // even if macOS FSEvents coalesced an event or .raylens/ was just created!
+    if (this.active) {
+      const cur = this.active;
+      const stageFile = path.join(cur.manifest.projectRoot, '.raylens', 'live_stage.json');
+      try {
+        if (fs.existsSync(stageFile)) {
+          const st = fs.statSync(stageFile);
+          if (st.mtimeMs > this.lastStageFileMtimeMs) {
+            this.lastStageFileMtimeMs = st.mtimeMs;
+            const parsed = readLiveStageFileSync(stageFile);
+            if (parsed) this.handleIncomingLiveStage(parsed);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      if (cur.manifest.pending && !this.promotingStage) {
+        try {
+          if (fs.existsSync(cur.manifest.absPath)) {
+            const st = fs.statSync(cur.manifest.absPath);
+            if (st.isFile() && st.size > 0) {
+              void this.promoteOrSwitchModel(cur.manifest.absPath, {
+                stageLabel: this.liveStage?.label || `First export · ${cur.manifest.name}`,
+              });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      } else if (!cur.manifest.pending) {
+        try {
+          if (fs.existsSync(cur.manifest.absPath)) {
+            const st = fs.statSync(cur.manifest.absPath);
+            if (st.isFile() && st.size > 0 && st.mtimeMs > cur.lastModelMtimeMs + 5) {
+              cur.lastModelMtimeMs = st.mtimeMs;
+              const ev = this.fileWatcher.bumpRevision({ kind: 'geometry', changedTextureIds: [] });
+              cur.manifest.revision = ev.revision;
+              cur.manifest.byteSize = st.size;
+              if (cur.manifest.format === 'fbx') {
+                void this.fbxCache.prepareFbx(cur.manifest.absPath, cur.manifest.loaderMode, cur.stripExternalImages).then((prep) => {
+                  if (this.active !== cur) return;
+                  cur.loadPath = prep.loadPath;
+                  cur.loadFormat = prep.loadFormat;
+                  cur.lodLoadPaths.set(0, { loadPath: prep.loadPath, loadFormat: prep.loadFormat });
+                  cur.manifest.loadFormat = prep.loadFormat;
+                  cur.manifest.loadByteSize = fs.existsSync(prep.loadPath) ? fs.statSync(prep.loadPath).size : st.size;
+                }).catch(() => {});
+              } else {
+                cur.manifest.loadByteSize = st.size;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const themeRev = this.prismSync.getRevision();
     const assetRev = this.active ? this.fileWatcher.getRevision() : 0;
     const lastEv = this.fileWatcher.getLastEvent();
     const pinStore = this.getActivePinStore();
     const pinsRev = pinStore.getRevision();
+    const followLive = args.followLive !== false;
+
+    // CRITICAL FIX: Detect when an agent opened a DIFFERENT model or promoted a pending model -> live!
+    const assetSwitched =
+      followLive &&
+      Boolean(this.active) &&
+      (args.assetId !== this.active!.manifest.assetId ||
+        (args.lastSessionSeq !== undefined && this.sessionSeq > args.lastSessionSeq));
 
     const assetChanged =
+      !assetSwitched &&
       Boolean(this.active) &&
       args.assetId === this.active?.manifest.assetId &&
       args.lastAssetRev !== undefined &&
@@ -816,6 +1188,9 @@ export class RayLensServerState {
     }
 
     const resp: PollStateResponse = {
+      activeAssetId: this.active?.manifest.assetId,
+      assetSwitched: assetSwitched || undefined,
+      sessionSeq: this.sessionSeq,
       assetRevision: assetRev,
       assetChangeKind: assetChanged ? (lastEv?.kind ?? 'geometry') : 'none',
       changedTextureIds: assetChanged ? (lastEv?.changedTextureIds ?? []) : [],
@@ -825,13 +1200,16 @@ export class RayLensServerState {
       pinsRevision: pinsRev,
     };
 
-    if (assetChanged && this.active) {
+    if ((assetSwitched || assetChanged) && this.active) {
       resp.manifest = this.active.manifest;
     }
     if (args.lastThemeRev === undefined || themeRev > args.lastThemeRev) {
       resp.theme = this.prismSync.getProfile();
     }
-    if (args.lastPinsRev !== undefined && pinsRev > args.lastPinsRev && this.active) {
+    if (
+      this.active &&
+      (assetSwitched || (args.lastPinsRev !== undefined && pinsRev > args.lastPinsRev))
+    ) {
       resp.pins = pinStore.listPins({ status: 'all', modelPath: this.active.manifest.relPath }).matched;
     }
     return resp;
@@ -949,6 +1327,35 @@ export class RayLensServerState {
     try {
       fs.mkdirSync(this.dataDir, { recursive: true });
       fs.writeFileSync(this.recentJsonPath, JSON.stringify(this.recentRecords, null, 2), 'utf8');
+    } catch {
+      // non-fatal
+    }
+  }
+
+  private loadLiveSession(): StoredLiveSession | null {
+    try {
+      if (!fs.existsSync(this.liveSessionJsonPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.liveSessionJsonPath, 'utf8')) as Partial<StoredLiveSession>;
+      if (!parsed || typeof parsed.activePath !== 'string') return null;
+      return {
+        activePath: parsed.activePath,
+        referenceImages: Array.isArray(parsed.referenceImages)
+          ? parsed.referenceImages.filter((x): x is string => typeof x === 'string')
+          : [],
+        texturesDir: typeof parsed.texturesDir === 'string' ? parsed.texturesDir : undefined,
+        watchDir: typeof parsed.watchDir === 'string' ? parsed.watchDir : undefined,
+        stageLabel: typeof parsed.stageLabel === 'string' ? parsed.stageLabel : undefined,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private saveLiveSession(session: StoredLiveSession): void {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.writeFileSync(this.liveSessionJsonPath, JSON.stringify(session, null, 2), 'utf8');
     } catch {
       // non-fatal
     }

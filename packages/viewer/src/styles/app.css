@@ -770,20 +770,92 @@ html[data-theme="light"] .rl-input {
   transition: width 120ms ease;
 }
 
-/* ── Responsive Narrow Aux Pane (<= 400px) ────────────────────────────── */
+/* ── Live Follow Button & Pre-Mesh Pending Staging Canvas ─────────────── */
+.rl-follow-btn.live-on {
+  color: var(--rl-success);
+  border-color: color-mix(in srgb, var(--rl-success) 38%, transparent);
+  background: color-mix(in srgb, var(--rl-success) 12%, transparent);
+}
+
+.rl-pending-stage {
+  position: absolute;
+  inset: 52px 12px 44px 12px;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.rl-pending-card {
+  pointer-events: auto;
+  width: min(440px, 100%);
+  max-height: 100%;
+  padding: 14px;
+  border-radius: var(--rl-r-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+}
+
+.rl-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rl-text-1);
+}
+
+.rl-pending-ref-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+
+.rl-pending-ref-img {
+  max-width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  border-radius: var(--rl-r-md);
+  border: 1px solid var(--rl-border-2);
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.rl-pending-ref-cap {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--rl-text-2);
+}
+
+/* ── Responsive Narrow Aux Pane (<= 540px: vertical 2D ref split) ─────── */
+@media (max-width: 540px) {
+  .rl-stage {
+    flex-direction: column;
+  }
+  .rl-ref-split {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: 36%;
+    min-height: 160px;
+    border-left: 0;
+    border-top: 1px solid var(--rl-border-1);
+  }
+}
+
 @media (max-width: 420px) {
   .rl-model-btn {
-    max-width: 120px;
+    max-width: 112px;
   }
   .rl-btn .rl-btn-label {
     display: none;
-  }
-  .rl-ref-split {
-    position: absolute;
-    inset: 52px 8px 8px 8px;
-    width: auto;
-    max-width: none;
-    border-left: 0;
-    border-radius: var(--rl-r-lg);
   }
 }

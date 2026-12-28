@@ -3,7 +3,6 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type {
   AssetManifest,
   ModelFormat,
@@ -269,8 +268,10 @@ async function waitForEmbeddedImagesToDecode(root: THREE.Object3D, timeoutMs = 1
 
 export class ModelLoader {
   private activeBlobUrls: string[] = [];
+  /** Persistent cross-reload texture cache keyed by `${texId}@${mtimeOrSize}@${maxSize}` for instant stage geometry reloads */
+  private persistentBlobCache = new Map<string, { blobUrl: string; width: number; height: number }>();
 
-  public releaseBlobUrls(): void {
+  public releaseBlobUrls(clearCache = false): void {
     for (const u of this.activeBlobUrls) {
       try {
         URL.revokeObjectURL(u);
@@ -279,6 +280,16 @@ export class ModelLoader {
       }
     }
     this.activeBlobUrls = [];
+    if (clearCache) {
+      for (const entry of this.persistentBlobCache.values()) {
+        try {
+          URL.revokeObjectURL(entry.blobUrl);
+        } catch {
+          // ignore
+        }
+      }
+      this.persistentBlobCache.clear();
+    }
   }
 
   public async parseModelBytes(
@@ -289,12 +300,9 @@ export class ModelLoader {
 
     if (format === 'glb' || format === 'gltf') {
       const loader = new GLTFLoader();
-      loader.setMeshoptDecoder(MeshoptDecoder);
       // CRITICAL CSP FIX FOR ANTIGRAVITY:
-      // Antigravity MCP App CSP uses `default-src 'none'` with `img-src data: blob:`.
-      // Three.js GLTFLoader defaults to ImageBitmapLoader, which calls `fetch(blobUrl)` -> BLOCKED by connect-src!
-      // Replacing parser.textureLoader with TextureLoader uses HTMLImageElement (<img src="blob:...">),
-      // which works 100% natively under strict MCP App CSP with zero fetch() calls!
+      // 1. Do NOT eagerly instantiate WebAssembly MeshoptDecoder (strict `script-src 'unsafe-inline'` forbids WASM compile).
+      // 2. Replace parser.textureLoader with TextureLoader so embedded textures decode via <img src="blob:..."> instead of fetch(blob:).
       loader.register((parser) => {
         const texLoader = new THREE.TextureLoader(parser.options.manager);
         texLoader.setCrossOrigin(parser.options.crossOrigin);
@@ -619,13 +627,29 @@ export class ModelLoader {
     const fetchTex = async (texAsset: ResolvedTextureAsset) => {
       let cached = loadedBlobByTexId.get(texAsset.id);
       if (cached) return cached;
+      const persistKey = `${texAsset.id}@${texAsset.mtimeMs ?? texAsset.byteSize}@${maxSize}`;
+      const persisted = this.persistentBlobCache.get(persistKey);
+      if (persisted) {
+        loadedBlobByTexId.set(texAsset.id, persisted);
+        return persisted;
+      }
       const res = await bridge.fetchTextureBlobUrl(manifest.assetId, texAsset.id, {
         kind: 'texture',
         maxSize,
       });
-      this.activeBlobUrls.push(res.blobUrl);
       cached = { blobUrl: res.blobUrl, width: res.width, height: res.height };
       loadedBlobByTexId.set(texAsset.id, cached);
+      this.persistentBlobCache.set(persistKey, cached);
+      if (this.persistentBlobCache.size > 48) {
+        const oldestKey = this.persistentBlobCache.keys().next().value;
+        if (oldestKey) {
+          const old = this.persistentBlobCache.get(oldestKey);
+          this.persistentBlobCache.delete(oldestKey);
+          if (old) {
+            try { URL.revokeObjectURL(old.blobUrl); } catch { /* ignore */ }
+          }
+        }
+      }
       return cached;
     };
 
@@ -942,6 +966,35 @@ export class ModelLoader {
     };
 
     for (const [mat, binding] of assignments.entries()) {
+      // Fast-path for self-contained GLB/GLTF whose material ALREADY carries embedded textures:
+      // Record disk slot paths & binding metadata immediately for exact UV passports + live hot-reload
+      // WITHOUT redundantly re-streaming 16x 2K external PNGs over MCP on initial load!
+      const alreadyHasEmbeddedPbr =
+        (manifest.format === 'glb' || manifest.format === 'gltf') &&
+        Boolean(mat.map && (mat.map.image as { width?: number } | undefined)?.width);
+      if (alreadyHasEmbeddedPbr) {
+        const meta = bundle.materialMeta.get(mat.uuid) ?? {
+          slotPaths: {},
+          baseColorSize: { x: 0, y: 0 },
+          textureFlipY: mat.map?.flipY ?? defaultFlipY,
+        };
+        meta.binding = binding;
+        for (const [slot, texId] of Object.entries(binding.textures) as Array<[TextureSlotKind, string]>) {
+          const texAsset = texById.get(texId);
+          if (!texAsset) continue;
+          meta.slotPaths[slot] = texAsset.relPath;
+          if (slot === 'baseColor') {
+            meta.baseColorTex = texAsset;
+            if (texAsset.originalWidth > 0 && texAsset.originalHeight > 0) {
+              meta.baseColorSize = { x: texAsset.originalWidth, y: texAsset.originalHeight };
+            }
+          }
+          inspectedIds.add(texAsset.id);
+        }
+        bundle.materialMeta.set(mat.uuid, meta);
+        continue;
+      }
+
       await this.bindSlotsToMaterial(
         bundle,
         mat,

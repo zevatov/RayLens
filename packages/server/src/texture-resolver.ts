@@ -68,6 +68,7 @@ interface ProjectAssetIndex {
   matFiles: Array<{ absPath: string; stem: string }>;
   guidToImage: Map<string, string>;
   pbrImages: Array<{ absPath: string; name: string; slot: TextureSlotKind; baseGroup: string }>;
+  conceptRefs: Array<{ absPath: string; name: string; stem: string; relHint: string }>;
 }
 
 const projectIndexCache = new Map<string, ProjectAssetIndex>();
@@ -265,9 +266,16 @@ function scoreMaterialNameDirectMatch(modelMatNames: string[], matFileStem: stri
       modExact.startsWith(`${candExact}_`) ||
       modExact.startsWith(`${candExact}-`) ||
       candExact.startsWith(`${modExact}_`) ||
-      (candNorm.length >= 6 && (modNorm.startsWith(candNorm) || candNorm.startsWith(modNorm)))
+      candExact.endsWith(`_${modExact}`) ||
+      candExact.endsWith(`-${modExact}`) ||
+      (candNorm.length >= 6 &&
+        modNorm.length >= 6 &&
+        (modNorm.startsWith(candNorm) ||
+          candNorm.startsWith(modNorm) ||
+          candNorm.endsWith(modNorm) ||
+          modNorm.endsWith(candNorm)))
     ) {
-      best = Math.max(best, 105);
+      best = Math.max(best, 108);
     }
   }
   return best;
@@ -326,6 +334,25 @@ function collectCandidateDirs(
   const parentDir = path.dirname(modelDir);
   const grandParent = path.dirname(parentDir);
 
+  // Mirrored art-tree discovery: e.g. Art/Models/Loc2/Lighthouse -> Art/Textures/Loc2/Lighthouse, Art/Materials/Loc2/Lighthouse
+  const mirrorDirs = (targetSegment: string): string[] => {
+    const segs = path.resolve(modelDir).split(path.sep);
+    const out: string[] = [];
+    for (let i = segs.length - 1; i >= 1; i--) {
+      if (/^(?:models|meshes|geometry|prefabs|characters)$/i.test(segs[i])) {
+        const replaced = [...segs];
+        replaced[i] = targetSegment;
+        const full = replaced.join(path.sep) || path.sep;
+        out.push(full);
+        if (i < segs.length - 1) {
+          out.push(path.dirname(full));
+        }
+        break;
+      }
+    }
+    return out;
+  };
+
   const uniq = (list: Array<string | undefined>) => {
     const out: string[] = [];
     const seenKeys = new Set<string>();
@@ -361,6 +388,8 @@ function collectCandidateDirs(
       path.join(modelDir, 'textures'),
       path.join(modelDir, 'Maps'),
       path.join(modelDir, 'maps'),
+      ...mirrorDirs('Textures'),
+      ...mirrorDirs('textures'),
       path.join(parentDir, 'Textures'),
       path.join(parentDir, 'textures'),
       path.join(parentDir, 'Maps'),
@@ -371,6 +400,8 @@ function collectCandidateDirs(
       modelDir,
       path.join(modelDir, 'Materials'),
       path.join(modelDir, 'materials'),
+      ...mirrorDirs('Materials'),
+      ...mirrorDirs('materials'),
       path.join(parentDir, 'Materials'),
       path.join(parentDir, 'materials'),
       path.join(grandParent, 'Materials'),
@@ -380,6 +411,8 @@ function collectCandidateDirs(
       path.join(modelDir, 'Refs'),
       path.join(modelDir, 'refs'),
       path.join(modelDir, 'References'),
+      ...mirrorDirs('Refs'),
+      ...mirrorDirs('References'),
       path.join(parentDir, 'Refs'),
       path.join(parentDir, 'refs'),
       path.join(grandParent, 'Refs'),
@@ -431,6 +464,7 @@ function getProjectAssetIndex(projectRoot: string): ProjectAssetIndex {
   const matFiles: Array<{ absPath: string; stem: string }> = [];
   const guidToImage = new Map<string, string>();
   const pbrImages: Array<{ absPath: string; name: string; slot: TextureSlotKind; baseGroup: string }> = [];
+  const conceptRefs: Array<{ absPath: string; name: string; stem: string; relHint: string }> = [];
 
   // Prefer Assets/ subfolder on Unity projects to skip unrelated root folders cleanly
   const assetsDir = path.join(rootKey, 'Assets');
@@ -498,11 +532,59 @@ function getProjectAssetIndex(projectRoot: string): ProjectAssetIndex {
     }
   }
 
+  // Fast bounded scan of project Concept / Reference directories (Docs/Concepts, Concepts, Refs, References)
+  // Deduplicate by realpath / dev:ino so case-insensitive filesystems (macOS APFS / Windows NTFS) never double-scan!
+  const rawConceptRoots = [
+    path.join(rootKey, 'Docs', 'Concepts'),
+    path.join(rootKey, 'docs', 'concepts'),
+    path.join(rootKey, 'Concepts'),
+    path.join(rootKey, 'concepts'),
+    path.join(rootKey, 'Refs'),
+    path.join(rootKey, 'References'),
+  ];
+  const conceptRoots: string[] = [];
+  const seenConceptRootKeys = new Set<string>();
+  for (const rawDir of rawConceptRoots) {
+    try {
+      if (!fs.existsSync(rawDir) || !fs.statSync(rawDir).isDirectory()) continue;
+      const real = fs.realpathSync(rawDir);
+      const st = fs.statSync(real);
+      const key = st.dev && st.ino ? `${st.dev}:${st.ino}` : real.toLowerCase();
+      if (seenConceptRootKeys.has(key)) continue;
+      seenConceptRootKeys.add(key);
+      conceptRoots.push(real);
+    } catch {
+      // ignore
+    }
+  }
+
+  const cQueue: Array<{ dir: string; depth: number }> = conceptRoots.map((dir) => ({ dir, depth: 0 }));
+  let cVisited = 0;
+  while (cQueue.length > 0 && cVisited < 250) {
+    const { dir, depth } = cQueue.shift()!;
+    cVisited += 1;
+    for (const entry of safeListDir(dir)) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) {
+        if (depth < 5) cQueue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!IMAGE_EXTS.has(ext)) continue;
+      const absPath = path.join(dir, entry.name);
+      const stem = path.basename(entry.name, ext);
+      const relHint = path.relative(rootKey, absPath).split(path.sep).join('/');
+      conceptRefs.push({ absPath, name: entry.name, stem, relHint });
+    }
+  }
+
   const index: ProjectAssetIndex = {
     createdAt: now,
     matFiles,
     guidToImage,
     pbrImages,
+    conceptRefs,
   };
   projectIndexCache.set(rootKey, index);
   return index;
@@ -513,8 +595,9 @@ export function parseUnityMaterialFile(matPath: string): ParsedUnityMat | null {
   try {
     const content = fs.readFileSync(matPath, 'utf8');
     if (!content.includes('Material:')) return null;
-    const nameMatch = content.match(/^\s*m_Name:\s*(.+)$/m);
-    const name = nameMatch ? nameMatch[1].trim() : path.basename(matPath, '.mat');
+    const nameMatch = content.match(/^[ \t]*m_Name:[ \t]*([^\r\n]+)$/m);
+    const parsedName = nameMatch ? nameMatch[1].trim() : '';
+    const name = parsedName && !parsedName.endsWith(':') ? parsedName : path.basename(matPath, '.mat');
     const texGuids: Partial<Record<TextureSlotKind, string>> = {};
 
     const texRegex = /^\s*-\s+(_[A-Za-z0-9_]+):\s*\r?\n\s*m_Texture:\s*\{[^}]*guid:\s*([a-f0-9]{32})/gm;
@@ -613,7 +696,10 @@ function scoreNameMatch(modelStem: string, modelTokens: string[], candidateName:
   const ratio = hits / Math.min(modelTokens.length, candTokens.length);
   if (hits >= 2) return 55 + hits * 15;
   const matchedDistinctive = modelTokens.some(
-    (mt) => mt.length >= 4 && candTokens.some((ct) => ct.startsWith(mt) || mt.startsWith(ct))
+    (mt) =>
+      mt.length >= 4 &&
+      !/^(?:loc|zone|area|level|lvl|map|island|scene)\d*$/i.test(mt) &&
+      candTokens.some((ct) => ct.startsWith(mt) || mt.startsWith(ct))
   );
   if (matchedDistinctive && ratio >= 0.34) return 50;
   return 0;
@@ -638,6 +724,7 @@ function buildTextureAsset(
     relPath,
     format: dims.format,
     byteSize: stat.size,
+    mtimeMs: stat.mtimeMs,
     originalWidth: dims.width,
     originalHeight: dims.height,
     source,
@@ -664,7 +751,8 @@ export function resolveAssetCompanionFiles(
   const watchedMatPaths: string[] = [];
   const watchedTextureDirs = new Set<string>(dirs.textureDirs);
 
-  const modelMatNames = extractModelMaterialNames(modelAbsPath);
+  const modelExists = fs.existsSync(modelAbsPath) && fs.statSync(modelAbsPath).isFile();
+  const modelMatNames = modelExists ? extractModelMaterialNames(modelAbsPath) : [];
 
   const addParsedUnityMat = (
     parsed: ParsedUnityMat,
@@ -740,7 +828,7 @@ export function resolveAssetCompanionFiles(
 
     candidateMats.sort((a, b) => b.score - a.score);
     const bestScore = candidateMats[0]?.score ?? 0;
-    const minKeep = bestScore >= 95 ? 70 : 50;
+    const minKeep = bestScore >= 100 ? 85 : bestScore >= 95 ? 70 : 50;
 
     for (const { parsed, score, directMatMatch } of candidateMats) {
       if (!directMatMatch && score < minKeep) continue;
@@ -750,11 +838,17 @@ export function resolveAssetCompanionFiles(
 
   // ── Tier 2: Local folder & filename heuristic resolution ────────────────
   const heuristicGroups = new Map<string, Partial<Record<TextureSlotKind, ResolvedTextureAsset>>>();
+  const QA_OR_BAKE_RE = /^(?:qa[_\-]|baked[_\-]|render[_\-]|screenshot[_\-]|contact[_\-]sheet)|[_\-](?:qa[_\-]?sheet|sheet|preview|turntable|render)$/i;
 
   for (const tDir of dirs.textureDirs) {
     const isExplicitOrSameDir =
       path.resolve(tDir) === path.resolve(modelDir) ||
       (Boolean(options.texturesDir) && path.resolve(tDir) === path.resolve(options.texturesDir!));
+    const isMirroredDedicatedDir =
+      !isExplicitOrSameDir &&
+      path.basename(tDir).toLowerCase() === path.basename(modelDir).toLowerCase() &&
+      /textures/i.test(tDir);
+
     for (const entry of safeListDir(tDir)) {
       if (!entry.isFile()) continue;
       const ext = path.extname(entry.name).toLowerCase();
@@ -769,11 +863,20 @@ export function resolveAssetCompanionFiles(
 
       const stem = path.basename(entry.name, ext);
       const baseGroup = stripSlotSuffix(stem);
-      const matchScore = isExplicitOrSameDir
-        ? Math.max(75, scoreNameMatch(canonicalStem, modelTokens, baseGroup))
-        : scoreNameMatch(canonicalStem, modelTokens, baseGroup);
+      const directMatScore = scoreMaterialNameDirectMatch(modelMatNames, baseGroup);
 
-      if (!isExplicitOrSameDir && matchScore < 50) continue;
+      // Skip stray QA contact sheets / intermediate Cycles bake files (e.g. baked_tower_ao.png in _work/)
+      // unless they directly match an embedded material name!
+      if (QA_OR_BAKE_RE.test(stem) && directMatScore < 100) continue;
+
+      const matchScore = Math.max(
+        directMatScore,
+        isExplicitOrSameDir || isMirroredDedicatedDir
+          ? Math.max(75, scoreNameMatch(canonicalStem, modelTokens, baseGroup))
+          : scoreNameMatch(canonicalStem, modelTokens, baseGroup)
+      );
+
+      if (!isExplicitOrSameDir && !isMirroredDedicatedDir && matchScore < 50) continue;
 
       const groupKey = baseGroup || canonicalStem;
       const tex = buildTextureAsset(absImg, projectRoot, slot, groupKey, 'folder_heuristic');
@@ -802,13 +905,21 @@ export function resolveAssetCompanionFiles(
   }
 
   // ── Tier 3: Project-wide staging & cross-folder fallback index ──────────
-  // Triggers when local dirs resolved 0 textures OR left embedded material slots unmatched.
-  const hasAllSlotsResolved =
-    texturesByPath.size > 0 &&
-    (modelMatNames.length === 0 || materials.length >= modelMatNames.length);
+  // Triggers when local dirs resolved 0 textures OR left any non-glass embedded material slot unmatched.
+  const nonGlassModelMats = modelMatNames.filter((n) => !/glass|window|windshield|canopy/i.test(n));
+  const isSlotBound = (matName: string) =>
+    materials.some((m) => scoreMaterialNameDirectMatch([matName], m.name) >= 100);
+  const unmatchedModelMats = nonGlassModelMats.filter((n) => !isSlotBound(n));
+  const hasAllSlotsResolved = texturesByPath.size > 0 && unmatchedModelMats.length === 0;
+
+  let projIdxCache: ProjectAssetIndex | null = null;
+  const ensureProjectIndex = (): ProjectAssetIndex => {
+    if (!projIdxCache) projIdxCache = getProjectAssetIndex(projectRoot);
+    return projIdxCache;
+  };
 
   if (!hasAllSlotsResolved && path.resolve(projectRoot) !== path.resolve(modelDir)) {
-    const projIdx = getProjectAssetIndex(projectRoot);
+    const projIdx = ensureProjectIndex();
 
     // 3A. Match embedded model material names against project .mat files + project GUID index
     if (modelMatNames.length > 0 && projIdx.matFiles.length > 0) {
@@ -818,7 +929,7 @@ export function resolveAssetCompanionFiles(
         const directScore = scoreMaterialNameDirectMatch(modelMatNames, mf.stem);
         if (directScore >= 100) {
           const parsed = parseUnityMaterialFile(mf.absPath);
-          if (parsed && Object.keys(parsed.texGuids).length > 0) {
+          if (parsed && (Object.keys(parsed.texGuids).length > 0 || Boolean(parsed.baseColorFactor))) {
             matchedMats.push({ parsed, score: directScore });
           }
         }
@@ -826,6 +937,42 @@ export function resolveAssetCompanionFiles(
       matchedMats.sort((a, b) => b.score - a.score);
       for (const { parsed } of matchedMats) {
         addParsedUnityMat(parsed, projIdx.guidToImage, true, 'project_index');
+      }
+    }
+
+    // 3A-bis. Match any STILL-unmatched embedded material names directly against project PBR texture sets!
+    // (Handles Blender/staging exports like Mat_Loc2_LH_TowerExterior -> T_Loc2_LH_TowerExterior_BaseMap.png
+    //  even before Unity .mat files exist!)
+    const stillUnmatchedMats = nonGlassModelMats.filter((n) => !isSlotBound(n));
+    if (stillUnmatchedMats.length > 0 && projIdx.pbrImages.length > 0) {
+      for (const rawMat of stillUnmatchedMats) {
+        const matchedSlots: Partial<Record<TextureSlotKind, { absPath: string; score: number }>> = {};
+        for (const img of projIdx.pbrImages) {
+          const s = scoreMaterialNameDirectMatch([rawMat], img.baseGroup);
+          if (s < 100) continue;
+          const prev = matchedSlots[img.slot];
+          if (!prev || s > prev.score) {
+            matchedSlots[img.slot] = { absPath: img.absPath, score: s };
+          }
+        }
+        const texIds: Partial<Record<TextureSlotKind, string>> = {};
+        for (const [slot, pick] of Object.entries(matchedSlots) as Array<
+          [TextureSlotKind, { absPath: string; score: number }]
+        >) {
+          let tex = texturesByPath.get(pick.absPath);
+          if (!tex) {
+            tex = buildTextureAsset(pick.absPath, projectRoot, slot, rawMat, 'project_index');
+            texturesByPath.set(pick.absPath, tex);
+          }
+          watchedTextureDirs.add(path.dirname(pick.absPath));
+          texIds[slot] = tex.id;
+        }
+        if (Object.keys(texIds).length > 0) {
+          materials.push({
+            name: rawMat,
+            textures: texIds,
+          });
+        }
       }
     }
 
@@ -879,9 +1026,33 @@ export function resolveAssetCompanionFiles(
     }
   }
 
-  // ── 2D Reference discovery (Refs/) ──────────────────────────────────────
+  // ── 2D Reference discovery (Local Refs/ + Project Concepts/) ────────────
   const references: ResolvedReferenceAsset[] = [];
   const seenRefs = new Set<string>();
+  const addRefFile = (absRef: string) => {
+    const resolvedRef = path.resolve(absRef);
+    let canonicalRef = resolvedRef;
+    try {
+      canonicalRef = fs.realpathSync(resolvedRef);
+    } catch {
+      // fallback
+    }
+    const dedupKey = canonicalRef.toLowerCase();
+    if (seenRefs.has(dedupKey) || !fs.existsSync(canonicalRef)) return;
+    seenRefs.add(dedupKey);
+    const stat = fs.statSync(canonicalRef);
+    const dims = readImageDimensionsSync(canonicalRef);
+    references.push({
+      id: makeId('ref', canonicalRef),
+      name: path.basename(canonicalRef),
+      absPath: canonicalRef,
+      relPath: path.relative(projectRoot, canonicalRef).split(path.sep).join('/'),
+      width: dims.width,
+      height: dims.height,
+      byteSize: stat.size,
+    });
+  };
+
   for (const rDir of dirs.refDirs) {
     const isRefsFolder = /refs|references/i.test(path.basename(rDir));
     for (const entry of safeListDir(rDir)) {
@@ -889,41 +1060,52 @@ export function resolveAssetCompanionFiles(
       const ext = path.extname(entry.name).toLowerCase();
       if (!IMAGE_EXTS.has(ext)) continue;
       const stem = path.basename(entry.name, ext);
-      const looksLikeRef = /^(?:ref[_\-]|concept)/i.test(stem) || /(?:[_\-]ref|concept)$/i.test(stem);
+      const looksLikeRef =
+        /^(?:ref[_\-]|concept|approved[_\-])/i.test(stem) || /(?:[_\-]ref|concept|turnaround)$/i.test(stem);
       if (!looksLikeRef && !isRefsFolder) continue;
 
-      const cleanRefStem = stem.replace(/^ref[_\-]/i, '').replace(/[_\-]ref$/i, '');
+      const cleanRefStem = stem
+        .replace(/^(?:ref|approved)[_\-]/i, '')
+        .replace(/[_\-](?:ref|closeup|overview|sheet|turnaround)$/i, '');
       const score = scoreNameMatch(canonicalStem, modelTokens, cleanRefStem);
       if (score < 70 && cleanRefStem.toLowerCase() !== canonicalStem.toLowerCase()) continue;
+      addRefFile(path.join(rDir, entry.name));
+    }
+  }
 
-      const absRef = path.join(rDir, entry.name);
-      if (seenRefs.has(absRef)) continue;
-      seenRefs.add(absRef);
-
-      const stat = fs.statSync(absRef);
-      const dims = readImageDimensionsSync(absRef);
-      references.push({
-        id: makeId('ref', absRef),
-        name: entry.name,
-        absPath: absRef,
-        relPath: path.relative(projectRoot, absRef).split(path.sep).join('/'),
-        width: dims.width,
-        height: dims.height,
-        byteSize: stat.size,
-      });
+  // Project-wide Concept / Reference fallback (Docs/Concepts/, Concepts/, Refs/) when local Refs/ found none
+  if (references.length === 0 && modelTokens.length > 0) {
+    const projIdx = ensureProjectIndex();
+    const scoredConcepts: Array<{ absPath: string; score: number }> = [];
+    for (const c of projIdx.conceptRefs) {
+      const folderAndStem = `${path.basename(path.dirname(c.absPath))}_${c.stem}`;
+      const baseScore = Math.max(
+        scoreNameMatch(canonicalStem, modelTokens, c.stem),
+        scoreNameMatch(canonicalStem, modelTokens, folderAndStem)
+      );
+      if (baseScore < 70) continue;
+      let bonus = 0;
+      if (/^approved[_\-]/i.test(c.stem)) bonus += 35;
+      if (/closeup|hero|front|turnaround|v1/i.test(c.stem)) bonus += 12;
+      if (/overview|sheet|2x2|3col/i.test(c.stem)) bonus += 5;
+      scoredConcepts.push({ absPath: c.absPath, score: baseScore + bonus });
+    }
+    scoredConcepts.sort((a, b) => b.score - a.score);
+    for (const item of scoredConcepts.slice(0, 6)) {
+      addRefFile(item.absPath);
     }
   }
 
   // ── LOD Variant discovery (LODs/) ───────────────────────────────────────
   const lods: LodVariantInfo[] = [];
-  const lod0Stat = fs.statSync(modelAbsPath);
-  const lod0Format = modelExt.slice(1) as ModelFormat;
+  const lod0Stat = modelExists ? fs.statSync(modelAbsPath) : null;
+  const lod0Format = (modelExt.slice(1) || 'glb') as ModelFormat;
   lods.push({
     index: 0,
     label: 'LOD0',
     absPath: modelAbsPath,
     relPath: path.relative(projectRoot, modelAbsPath).split(path.sep).join('/'),
-    byteSize: lod0Stat.size,
+    byteSize: lod0Stat?.size ?? 0,
     format: lod0Format,
   });
 
