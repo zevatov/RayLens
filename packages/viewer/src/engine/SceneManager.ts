@@ -363,6 +363,46 @@ export class SceneManager {
     if (!this.bundle) return [];
     const maxSize = tier === '1k' ? 1024 : tier === '2k' ? 2048 : 0;
 
+    // Immediately evict stale entries from ModelLoader's cross-reload cache so subsequent geometry reloads
+    // NEVER revert to an outdated UV texture!
+    this.loader.invalidateTextureCache(changedTextureIds);
+
+    // Collect every unique original MeshStandardMaterial once (supports multi-material meshes & avoids N-fold dispose races!)
+    const matByUuid = new Map<string, THREE.MeshStandardMaterial>();
+    this.bundle.root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      if (mesh.userData.__raylensOverlay || mesh.userData.__raylensCollider) return;
+      for (const orig of this.shaders.getOriginalMaterials(mesh)) {
+        if ((orig as THREE.MeshStandardMaterial).isMeshStandardMaterial && !matByUuid.has(orig.uuid)) {
+          matByUuid.set(orig.uuid, orig as THREE.MeshStandardMaterial);
+        }
+      }
+    });
+
+    const buildPreservingTexture = (
+      img: HTMLImageElement,
+      srgb: boolean,
+      flipY: boolean,
+      prevTex: THREE.Texture | null | undefined
+    ): THREE.Texture => {
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      tex.flipY = flipY;
+      tex.wrapS = prevTex?.wrapS ?? THREE.RepeatWrapping;
+      tex.wrapT = prevTex?.wrapT ?? THREE.RepeatWrapping;
+      if (prevTex) {
+        tex.channel = prevTex.channel;
+        tex.repeat.copy(prevTex.repeat);
+        tex.offset.copy(prevTex.offset);
+        tex.rotation = prevTex.rotation;
+        tex.center.copy(prevTex.center);
+      }
+      tex.anisotropy = Math.max(4, prevTex?.anisotropy ?? 4);
+      tex.needsUpdate = true;
+      return tex;
+    };
+
     for (const texId of changedTextureIds) {
       const texAsset = manifest.textures.find((t) => t.id === texId);
       if (!texAsset) continue;
@@ -370,82 +410,133 @@ export class SceneManager {
         const fetched = await bridge.fetchTextureBlobUrl(manifest.assetId, texId, {
           kind: 'texture',
           maxSize,
+          absPath: manifest.absPath,
         });
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const el = new Image();
+          el.crossOrigin = 'anonymous';
           el.onload = () => resolve(el);
           el.onerror = reject;
           el.src = fetched.blobUrl;
         });
+
+        let unpackedForInspector: Awaited<ReturnType<typeof decodeUnityMaskMap>> | null = null;
 
         for (const [matUuid, meta] of this.bundle.materialMeta.entries()) {
           if (!meta.binding) continue;
           const boundSlot = Object.entries(meta.binding.textures).find(([, id]) => id === texId)?.[0];
           if (!boundSlot) continue;
 
-          // Find Three.js material by uuid
-          this.bundle.root.traverse((obj) => {
-            if (!(obj as THREE.Mesh).isMesh) return;
-            const orig = this.shaders.getOriginalMaterial(obj as THREE.Mesh);
-            if (!orig || orig.uuid !== matUuid) return;
-            const std = orig as THREE.MeshStandardMaterial;
+          const std = matByUuid.get(matUuid);
+          if (!std) continue;
+          const targetFlipY = meta.textureFlipY ?? this.bundle.defaultFlipY;
 
-            if (boundSlot === 'maskMap') {
-              void decodeUnityMaskMap(fetched.blobUrl, meta.textureFlipY).then((unpacked) => {
-                std.metalnessMap?.dispose();
-                std.roughnessMap?.dispose();
-                std.aoMap?.dispose();
-                std.metalnessMap = unpacked.metalnessTex;
-                std.roughnessMap = unpacked.roughnessTex;
-                std.aoMap = unpacked.aoTex;
-                std.needsUpdate = true;
-                this.shaders.applyToModel(this.bundle!.root);
-                this.markDirty();
-              });
-            } else {
-              const newTex = new THREE.Texture(img);
-              newTex.colorSpace =
-                boundSlot === 'baseColor' || boundSlot === 'emission'
-                  ? THREE.SRGBColorSpace
-                  : THREE.NoColorSpace;
-              newTex.flipY = meta.textureFlipY;
-              newTex.wrapS = THREE.RepeatWrapping;
-              newTex.wrapT = THREE.RepeatWrapping;
-              newTex.needsUpdate = true;
-
-              if (boundSlot === 'baseColor') {
-                std.map?.dispose();
-                std.map = newTex;
-              } else if (boundSlot === 'normal') {
-                std.normalMap?.dispose();
-                std.normalMap = newTex;
-              } else if (boundSlot === 'emission') {
-                std.emissiveMap?.dispose();
-                std.emissiveMap = newTex;
-              } else if (boundSlot === 'metallic') {
-                std.metalnessMap?.dispose();
-                std.metalnessMap = newTex;
-              } else if (boundSlot === 'roughness') {
-                std.roughnessMap?.dispose();
-                std.roughnessMap = newTex;
-              } else if (boundSlot === 'ao') {
-                std.aoMap?.dispose();
-                std.aoMap = newTex;
-              }
-              std.needsUpdate = true;
+          if (boundSlot === 'maskMap') {
+            const unpacked = await decodeUnityMaskMap(fetched.blobUrl, targetFlipY);
+            unpackedForInspector = unpacked;
+            std.metalnessMap?.dispose();
+            std.roughnessMap?.dispose();
+            std.aoMap?.dispose();
+            std.metalnessMap = unpacked.metalnessTex;
+            std.roughnessMap = unpacked.roughnessTex;
+            std.aoMap = unpacked.aoTex;
+            std.metalness = 1.0;
+            std.roughness = 1.0;
+            std.aoMapIntensity = 0.85;
+            std.needsUpdate = true;
+          } else if (boundSlot === 'orm') {
+            const prev = std.roughnessMap ?? std.metalnessMap ?? std.aoMap;
+            const ormTex = buildPreservingTexture(img, false, targetFlipY, prev);
+            const oldSet = new Set([std.aoMap, std.roughnessMap, std.metalnessMap].filter(Boolean));
+            oldSet.forEach((t) => t?.dispose());
+            std.aoMap = ormTex;
+            std.roughnessMap = ormTex;
+            std.metalnessMap = ormTex;
+            std.metalness = 1.0;
+            std.roughness = 1.0;
+            std.needsUpdate = true;
+          } else if (boundSlot === 'baseColor') {
+            const newTex = buildPreservingTexture(img, true, targetFlipY, std.map);
+            std.map?.dispose();
+            std.map = newTex;
+            std.color.setHex(0xffffff);
+            meta.baseColorSize = {
+              x: fetched.originalWidth || fetched.width,
+              y: fetched.originalHeight || fetched.height,
+            };
+            std.needsUpdate = true;
+          } else if (boundSlot === 'normal') {
+            const newTex = buildPreservingTexture(img, false, targetFlipY, std.normalMap);
+            std.normalMap?.dispose();
+            std.normalMap = newTex;
+            std.needsUpdate = true;
+          } else if (boundSlot === 'emission') {
+            const newTex = buildPreservingTexture(img, true, targetFlipY, std.emissiveMap);
+            std.emissiveMap?.dispose();
+            std.emissiveMap = newTex;
+            std.emissive.setHex(0xffffff);
+            if (std.emissiveIntensity <= 0) {
+              std.emissiveIntensity =
+                meta.binding.emissionStrength && meta.binding.emissionStrength > 0
+                  ? meta.binding.emissionStrength
+                  : 1.35;
             }
-          });
+            std.needsUpdate = true;
+          } else if (boundSlot === 'metallic') {
+            const newTex = buildPreservingTexture(img, false, targetFlipY, std.metalnessMap);
+            std.metalnessMap?.dispose();
+            std.metalnessMap = newTex;
+            std.metalness = 1.0;
+            std.needsUpdate = true;
+          } else if (boundSlot === 'roughness') {
+            const newTex = buildPreservingTexture(img, false, targetFlipY, std.roughnessMap);
+            std.roughnessMap?.dispose();
+            std.roughnessMap = newTex;
+            std.roughness = 1.0;
+            std.needsUpdate = true;
+          } else if (boundSlot === 'ao') {
+            const newTex = buildPreservingTexture(img, false, targetFlipY, std.aoMap);
+            std.aoMap?.dispose();
+            std.aoMap = newTex;
+            std.needsUpdate = true;
+          }
         }
 
-        // Update inspector preview URL
-        const entry = this.bundle.inspectorTextures.find((e) => e.id === texId);
-        if (entry) entry.previewUrl = fetched.blobUrl;
+        // Update inspector preview URLs & dimensions (including unpacked Unity MaskMap channels & embedded GLB slots!)
+        const updatedSlotsForMat = new Set<string>();
+        for (const [matUuid, meta] of this.bundle.materialMeta.entries()) {
+          const slot = meta.binding
+            ? Object.entries(meta.binding.textures).find(([, id]) => id === texId)?.[0]
+            : undefined;
+          const m = matByUuid.get(matUuid);
+          if (slot && m) updatedSlotsForMat.add(`${m.name}:${slot}`);
+        }
+        for (const entry of this.bundle.inspectorTextures) {
+          if (
+            entry.id === texId ||
+            (entry.source === 'embedded' && updatedSlotsForMat.has(`${entry.materialName}:${entry.slot}`))
+          ) {
+            entry.previewUrl = fetched.blobUrl;
+            entry.width = fetched.width;
+            entry.height = fetched.height;
+            entry.originalWidth = fetched.originalWidth || fetched.width;
+            entry.originalHeight = fetched.originalHeight || fetched.height;
+          } else if (unpackedForInspector && entry.id === `${texId}__metallic`) {
+            entry.previewUrl = unpackedForInspector.metallicPreviewUrl;
+          } else if (unpackedForInspector && entry.id === `${texId}__ao`) {
+            entry.previewUrl = unpackedForInspector.aoPreviewUrl;
+          } else if (unpackedForInspector && entry.id === `${texId}__smoothness`) {
+            entry.previewUrl = unpackedForInspector.smoothnessPreviewUrl;
+          }
+        }
       } catch {
         // continue
       }
     }
 
     if (this.bundle) {
+      // Clear derived materials (Unlit, Clay+Normal, Matcap+Normal, Solo Channels) so they rebind fresh textures!
+      this.shaders.invalidateDerivedCache();
       this.shaders.applyToModel(this.bundle.root);
       this.triggerLiveSyncEffect('texture');
     }

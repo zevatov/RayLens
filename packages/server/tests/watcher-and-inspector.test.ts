@@ -347,4 +347,131 @@ describe('Asset inspector, workspace scanner, file watcher & raylens_live.py', (
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('serves multi-tab asset contexts without "Asset not active" and transparently recovers stale assetIds after server restart', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-multitab-'));
+    const dataDir = path.join(tmp, 'data');
+    const proj = path.join(tmp, 'proj');
+    fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(proj, 'Textures'), { recursive: true });
+
+    const modelA = path.join(proj, 'modelA.glb');
+    const modelB = path.join(proj, 'modelB.glb');
+    const modelC = path.join(proj, 'modelC.glb');
+    await makeMinimalGlb(modelA);
+    await makeMinimalGlb(modelB);
+    await makeMinimalGlb(modelC);
+
+    const png1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+      'hex'
+    );
+    fs.writeFileSync(path.join(proj, 'Textures', 'TestMat_BaseMap.png'), png1x1);
+
+    const state1 = new RayLensServerState({ dataDir, workspaceRoot: proj });
+    try {
+      const outA = await state1.openModel({ path: modelA });
+      const outB = await state1.openModel({ path: modelB });
+      expect(state1.getActiveModelPath()).toBe(modelB);
+
+      // Opening model B must NOT invalidate in-flight or multi-tab chunk/texture fetches for model A!
+      const chunkA = await state1.fetchAssetChunk({
+        assetId: outA.manifest!.assetId,
+        chunkIndex: 0,
+      });
+      expect(Buffer.from(chunkA.base64, 'base64').subarray(0, 4).toString('ascii')).toBe('glTF');
+
+      const texIdA = outA.manifest!.textures[0].id;
+      const texA = await state1.fetchTextureOrRef({
+        assetId: outA.manifest!.assetId,
+        textureId: texIdA,
+        kind: 'texture',
+      });
+      expect(texA.mimeType).toBe('image/png');
+
+      // Opening model C with keepActiveSession=true must leave model B active while caching C
+      const outC = await state1.openModel({ path: modelC, keepActiveSession: true });
+      expect(state1.getActiveModelPath()).toBe(modelB);
+      const chunkC = await state1.fetchAssetChunk({
+        assetId: outC.manifest!.assetId,
+        chunkIndex: 0,
+      });
+      expect(Buffer.from(chunkC.base64, 'base64').subarray(0, 4).toString('ascii')).toBe('glTF');
+    } finally {
+      state1.dispose();
+    }
+
+    // Simulate MCP server restart with brand-new state instance and stale assetId from earlier chat step
+    const state2 = new RayLensServerState({ dataDir, workspaceRoot: proj });
+    try {
+      const recovered = await state2.fetchAssetChunk({
+        assetId: 'asset_stale_from_prev_session',
+        absPath: modelA,
+        chunkIndex: 0,
+      });
+      expect(Buffer.from(recovered.base64, 'base64').subarray(0, 4).toString('ascii')).toBe('glTF');
+    } finally {
+      state2.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes texture mtimeMs/byteSize on live disk edits via pollState so client caches never pair stale UVs', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'raylens-texlive-'));
+    const dataDir = path.join(tmp, 'data');
+    const proj = path.join(tmp, 'proj');
+    fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(proj, 'Textures'), { recursive: true });
+
+    const modelPath = path.join(proj, 'prop.glb');
+    await makeMinimalGlb(modelPath);
+
+    // 1x1 red PNG vs 2x2 valid PNG (different byte size + mtime)
+    const pngRed1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
+      'hex'
+    );
+    const pngBlue2x2 = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001449444154789c636060f8cf8007600c030c0300023c01fe9e6508c20000000049454e44ae426082',
+      'hex'
+    );
+    const texPath = path.join(proj, 'Textures', 'TestMat_BaseMap.png');
+    fs.writeFileSync(texPath, pngRed1x1);
+
+    const state = new RayLensServerState({ dataDir, workspaceRoot: proj });
+    try {
+      const opened = await state.openModel({ path: modelPath });
+      const tex0 = opened.manifest!.textures[0];
+      expect(tex0.byteSize).toBe(pngRed1x1.length);
+      const initialMtime = tex0.mtimeMs ?? 0;
+
+      // Overwrite texture on disk with new valid PNG and bump mtime explicitly
+      fs.writeFileSync(texPath, pngBlue2x2);
+      const futureTime = new Date(Date.now() + 2000);
+      fs.utimesSync(texPath, futureTime, futureTime);
+
+      const poll = state.pollState({
+        assetId: opened.manifest!.assetId,
+        lastAssetRev: 1,
+        lastSessionSeq: opened.sessionSeq,
+        followLive: true,
+      });
+      expect(poll.assetChangeKind).toBe('texture');
+      expect(poll.changedTextureIds).toContain(tex0.id);
+      expect(poll.manifest?.textures[0].byteSize).toBe(pngBlue2x2.length);
+      expect((poll.manifest?.textures[0].mtimeMs ?? 0)).toBeGreaterThan(initialMtime);
+
+      const fetched = await state.fetchTextureOrRef({
+        assetId: opened.manifest!.assetId,
+        absPath: modelPath,
+        textureId: tex0.id,
+        kind: 'texture',
+        maxSize: 0,
+      });
+      expect(fetched.fileSizeBytes).toBe(pngBlue2x2.length);
+    } finally {
+      state.dispose();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

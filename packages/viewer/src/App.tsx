@@ -224,6 +224,7 @@ export function App() {
       const res = await bridge.fetchTextureBlobUrl(targetManifest.assetId, ref.id, {
         kind: 'reference',
         maxSize: 1600,
+        absPath: targetManifest.absPath,
       });
       setRefUrlsById((prev) => ({ ...prev, [ref.id]: res.blobUrl }));
       if (autoOpenSplit) {
@@ -240,7 +241,8 @@ export function App() {
     targetLod = 0,
     tierOverride?: TextureQualityTier,
     preserveCameraOverride?: boolean,
-    liveUpdateKind?: 'geometry' | 'texture'
+    liveUpdateKind?: 'geometry' | 'texture',
+    isRecoveryRetry = false
   ) => {
     const sm = sceneRef.current;
     const bridge = bridgeRef.current;
@@ -302,6 +304,30 @@ export function App() {
     } catch (err) {
       if (myLoadSeq !== loadSeqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
+      // Seamless 1-shot self-healing after MCP server restart, re-export mtime change, or multi-tab replay
+      if (!isRecoveryRetry && nextManifest.absPath && /Asset not active|No active asset|not found/i.test(msg)) {
+        try {
+          const refreshed = await bridge.openModelFromUi(nextManifest.absPath, {
+            preserveCameraView: shouldPreserve,
+            keepActiveSession: !followLiveRef.current,
+          });
+          if (myLoadSeq !== loadSeqRef.current) return;
+          if (refreshed.manifest) {
+            setManifest(refreshed.manifest);
+            await loadManifestIntoScene(
+              refreshed.manifest,
+              targetLod,
+              tierOverride,
+              shouldPreserve,
+              liveUpdateKind,
+              true
+            );
+            return;
+          }
+        } catch {
+          // fall through to user toast below
+        }
+      }
       showToast(`Load error: ${msg}`, 4500);
     } finally {
       if (myLoadSeq === loadSeqRef.current) {
@@ -407,7 +433,9 @@ export function App() {
           setFollowLive(false);
           followLiveRef.current = false;
         }
-        const full = await bridge.openModelFromUi(cand.absPath);
+        const full = await bridge.openModelFromUi(cand.absPath, {
+          keepActiveSession: !cand.isActive,
+        });
         if (myLoadSeq !== loadSeqRef.current) return true;
         await applyOpenModelResult(full);
         return true;
@@ -843,6 +871,7 @@ export function App() {
           lastActivityTsRef.current = Date.now();
           pollRevRef.current.assetRev = poll.assetRevision;
           if (poll.assetChangeKind === 'texture' && (poll.changedTextureIds?.length ?? 0) > 0) {
+            setManifest(poll.manifest);
             const updatedTex = await sm.hotReloadTextures(
               poll.manifest,
               poll.changedTextureIds!,
@@ -857,6 +886,9 @@ export function App() {
               updatedAt: Date.now(),
             });
           } else {
+            if ((poll.changedTextureIds?.length ?? 0) > 0) {
+              sm.loader.invalidateTextureCache(poll.changedTextureIds);
+            }
             setManifest(poll.manifest);
             await loadManifestIntoScene(poll.manifest, lodIndex, textureTierRef.current, true, 'geometry');
             flashLiveStage({

@@ -63,7 +63,7 @@ export function PinDrawer({
     for (const rel of paths) {
       if (mediaUrls[rel]) continue;
       void bridge
-        .fetchTextureBlobUrl(manifest.assetId, rel, { kind: 'capture', maxSize: 1024 })
+        .fetchTextureBlobUrl(manifest.assetId, rel, { kind: 'capture', maxSize: 1024, absPath: manifest.absPath })
         .then((res) => setMediaUrls((prev) => ({ ...prev, [rel]: res.blobUrl })))
         .catch(() => {});
     }

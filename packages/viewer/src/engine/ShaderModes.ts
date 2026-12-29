@@ -382,6 +382,18 @@ export class ShaderModes {
     return orig ?? null;
   }
 
+  public getOriginalMaterials(mesh: THREE.Mesh): THREE.Material[] {
+    const orig = this.originalMaterials.get(mesh) ?? mesh.material;
+    if (!orig) return [];
+    return Array.isArray(orig) ? orig.filter(Boolean) : [orig];
+  }
+
+  /** Dispose cached derived materials (unlit, clay+normal, matcap+normal, solo channels) after live texture hot-reload. */
+  public invalidateDerivedCache(): void {
+    this.derivedCache.forEach((m) => m.dispose());
+    this.derivedCache.clear();
+  }
+
   private resolveMaterial(orig: THREE.Material): THREE.Material {
     if (this.state.wireframeOnly) {
       return this.wireMat;

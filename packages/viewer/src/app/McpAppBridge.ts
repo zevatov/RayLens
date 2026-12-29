@@ -234,13 +234,18 @@ export class McpAppBridge {
 
   public async openModelFromUi(
     modelPath: string,
-    options: { preserveCameraView?: boolean; loaderMode?: 'auto' | 'glb_cache' | 'direct_fbx' } = {}
+    options: {
+      preserveCameraView?: boolean;
+      loaderMode?: 'auto' | 'glb_cache' | 'direct_fbx';
+      keepActiveSession?: boolean;
+    } = {}
   ): Promise<OpenModelToolOutput> {
     try {
       return await this.callTool<OpenModelToolOutput>('app_open_model', {
         path: modelPath,
         preserveCameraView: options.preserveCameraView,
         loaderMode: options.loaderMode,
+        keepActiveSession: options.keepActiveSession,
       });
     } catch {
       return this.callTool<OpenModelToolOutput>('open_model', {
@@ -273,16 +278,18 @@ export class McpAppBridge {
   public async fetchAssetBytes(
     assetId: string,
     lodIndex: number,
-    onProgress?: (loaded: number, total: number) => void
+    onProgress?: (loaded: number, total: number) => void,
+    absPath?: string
   ): Promise<{ bytes: Uint8Array; format: AssetManifest['loadFormat'] }> {
     const CHUNK = 680 * 1024;
+    const pathParam = absPath ? { absPath } : {};
     const first = await this.callTool<{
       chunkIndex: number;
       totalChunks: number;
       totalBytes: number;
       format: AssetManifest['loadFormat'];
       base64: string;
-    }>('app_fetch_asset_chunk', { assetId, lodIndex, chunkIndex: 0, chunkSize: CHUNK });
+    }>('app_fetch_asset_chunk', { assetId, ...pathParam, lodIndex, chunkIndex: 0, chunkSize: CHUNK });
 
     const parts: Uint8Array[] = new Array(first.totalChunks);
     parts[0] = base64ToBytes(first.base64);
@@ -296,6 +303,7 @@ export class McpAppBridge {
         indices.map(async (idx) => {
           const ch = await this.callTool<{ base64: string }>('app_fetch_asset_chunk', {
             assetId,
+            ...pathParam,
             lodIndex,
             chunkIndex: idx,
             chunkSize: CHUNK,
@@ -320,7 +328,7 @@ export class McpAppBridge {
   public async fetchTextureBlobUrl(
     assetId: string,
     textureId: string,
-    options: { kind?: 'texture' | 'reference' | 'capture'; maxSize?: number } = {}
+    options: { kind?: 'texture' | 'reference' | 'capture'; maxSize?: number; absPath?: string } = {}
   ): Promise<{
     blobUrl: string;
     mimeType: string;
@@ -331,6 +339,7 @@ export class McpAppBridge {
     absPath: string;
   }> {
     const CHUNK = 680 * 1024;
+    const pathParam = options.absPath ? { absPath: options.absPath } : {};
     const first = await this.callTool<{
       mimeType: string;
       width: number;
@@ -343,6 +352,7 @@ export class McpAppBridge {
       base64: string;
     }>('app_fetch_texture', {
       assetId,
+      ...pathParam,
       textureId,
       kind: options.kind ?? 'texture',
       maxSize: options.maxSize ?? 2048,
@@ -359,6 +369,7 @@ export class McpAppBridge {
         indices.map(async (idx) => {
           const ch = await this.callTool<{ base64: string }>('app_fetch_texture', {
             assetId,
+            ...pathParam,
             textureId,
             kind: options.kind ?? 'texture',
             maxSize: options.maxSize ?? 2048,

@@ -639,6 +639,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
       description: 'App-only: stream binary 3D model chunks (<= 512 KB raw per chunk).',
       inputSchema: {
         assetId: z.string(),
+        absPath: z.string().optional(),
         lodIndex: z.number().int().min(0).optional(),
         chunkIndex: z.number().int().min(0),
         chunkSize: z.number().int().min(65536).max(716800).optional(),
@@ -661,6 +662,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
       description: 'App-only: fetch PBR texture, 2D reference, or pin capture (with optional maxSize downscale and chunking).',
       inputSchema: {
         assetId: z.string(),
+        absPath: z.string().optional(),
         textureId: z.string(),
         kind: z.enum(['texture', 'reference', 'capture']).optional(),
         maxSize: z.number().int().min(0).max(8192).optional(),
@@ -934,6 +936,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         path: z.string(),
         preserveCameraView: z.boolean().optional(),
         loaderMode: z.enum(['auto', 'glb_cache', 'direct_fbx']).optional(),
+        keepActiveSession: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },
@@ -942,6 +945,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
         path: args.path,
         preserveCameraView: args.preserveCameraView,
         loaderMode: args.loaderMode as LoaderStrategy | undefined,
+        keepActiveSession: args.keepActiveSession,
         openedBy: 'user',
       });
       return {
@@ -964,6 +968,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
             name: z.string(),
             resourceUri: z.string(),
           })
+          .passthrough()
           .optional(),
       },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },

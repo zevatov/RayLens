@@ -81,7 +81,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
         VIEWER_HTML,
       ],
     });
-    const client = new Client({ name: 'raylens-test-client', version: '0.1.0' });
+    const client = new Client({ name: 'raylens-test-client', version: '0.3.0' });
     await client.connect(transport);
 
     try {
@@ -253,6 +253,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
           file: {
             name: 'demo_triangle.glb',
             resourceUri: 'antigravity-file://test-uuid/demo_triangle.glb',
+            mimeType: 'model/gltf-binary',
           },
         },
       });
@@ -268,6 +269,20 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
       expect(fileData.fileViewer?.diskCandidates[0]?.absPath).toBe(glbPath);
       expect(fileData.fileViewer?.diskCandidates[0]?.byteSize).toBe(fs.statSync(glbPath).size);
       expect(fileData.fileViewer?.diskCandidates[0]?.isActive).toBe(true);
+
+      // 9. Verify stale assetId + absPath transparently recovers without "Asset not active"
+      const staleChunk = await client.callTool({
+        name: 'app_fetch_asset_chunk',
+        arguments: {
+          assetId: 'asset_stale_replay_id',
+          absPath: glbPath,
+          lodIndex: 0,
+          chunkIndex: 0,
+        },
+      });
+      expect(staleChunk.isError).not.toBe(true);
+      const staleData = staleChunk.structuredContent as { base64: string };
+      expect(Buffer.from(staleData.base64, 'base64').subarray(0, 4).toString('ascii')).toBe('glTF');
     } finally {
       await client.close();
     }

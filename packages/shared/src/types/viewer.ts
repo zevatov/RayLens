@@ -113,6 +113,7 @@ export interface AssetManifest {
   loadFormat: ModelFormat;
   byteSize: number;
   loadByteSize: number;
+  modelMtimeMs?: number;
   convertedFromFbx: boolean;
   conversionStatus: 'ready' | 'direct' | 'converting' | 'fallback_direct';
   conversionMessage?: string;

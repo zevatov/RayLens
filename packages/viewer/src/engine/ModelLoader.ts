@@ -56,6 +56,8 @@ export interface LoadedModelBundle {
   animations: THREE.AnimationClip[];
   inspectorTextures: InspectorTextureEntry[];
   warnings: string[];
+  /** Authoritative texture flipY convention for the loaded 3D format (false for glTF/GLB, true for FBX/OBJ/STL) */
+  defaultFlipY: boolean;
   /** Lookup from Three.js Material UUID -> resolved server material + original texture sizes */
   materialMeta: Map<
     string,
@@ -300,6 +302,31 @@ export class ModelLoader {
   /** Persistent cross-reload texture cache keyed by `${texId}@${mtimeOrSize}@${maxSize}` for instant stage geometry reloads */
   private persistentBlobCache = new Map<string, { blobUrl: string; width: number; height: number }>();
 
+  public invalidateTextureCache(textureIds?: string[]): void {
+    if (!textureIds || textureIds.length === 0) {
+      for (const entry of this.persistentBlobCache.values()) {
+        try {
+          URL.revokeObjectURL(entry.blobUrl);
+        } catch {
+          // ignore
+        }
+      }
+      this.persistentBlobCache.clear();
+      return;
+    }
+    const prefixes = textureIds.map((id) => `${id}@`);
+    for (const [key, entry] of Array.from(this.persistentBlobCache.entries())) {
+      if (prefixes.some((p) => key.startsWith(p))) {
+        this.persistentBlobCache.delete(key);
+        try {
+          URL.revokeObjectURL(entry.blobUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   public releaseBlobUrls(clearCache = false): void {
     for (const u of this.activeBlobUrls) {
       try {
@@ -401,10 +428,15 @@ export class ModelLoader {
       manifest.convertedFromFbx ? 'Streaming cached GLB…' : `Streaming ${manifest.format.toUpperCase()}…`,
       10
     );
-    const { bytes, format } = await bridge.fetchAssetBytes(manifest.assetId, lodIndex, (loaded, total) => {
-      const ratio = total > 0 ? loaded / total : 0.5;
-      onProgress?.(`Downloading geometry (${Math.round(ratio * 100)}%)…`, 10 + ratio * 55);
-    });
+    const { bytes, format } = await bridge.fetchAssetBytes(
+      manifest.assetId,
+      lodIndex,
+      (loaded, total) => {
+        const ratio = total > 0 ? loaded / total : 0.5;
+        onProgress?.(`Downloading geometry (${Math.round(ratio * 100)}%)…`, 10 + ratio * 55);
+      },
+      manifest.absPath
+    );
 
     onProgress?.('Parsing 3D scene…', 68);
     const { scene, animations, defaultFlipY } = await this.parseModelBytes(bytes, format);
@@ -636,6 +668,7 @@ export class ModelLoader {
       animations,
       inspectorTextures: [],
       warnings: [],
+      defaultFlipY,
       materialMeta,
       bounds,
       normalizationOffset: offset,
@@ -681,7 +714,7 @@ export class ModelLoader {
     const applyTargets = targets.length > 0 ? targets : sceneMats;
     if (applyTargets.length === 0) return;
 
-    const defaultFlipY = manifest.loadFormat !== 'glb' && manifest.loadFormat !== 'gltf';
+    const defaultFlipY = bundle.defaultFlipY;
     const texById = new Map<string, ResolvedTextureAsset>();
     for (const t of manifest.textures) texById.set(t.id, t);
 
@@ -727,7 +760,7 @@ export class ModelLoader {
     const fetchTex = async (texAsset: ResolvedTextureAsset) => {
       let cached = loadedBlobByTexId.get(texAsset.id);
       if (cached) return cached;
-      const persistKey = `${texAsset.id}@${texAsset.mtimeMs ?? texAsset.byteSize}@${maxSize}`;
+      const persistKey = `${texAsset.id}@${texAsset.mtimeMs ?? 0}@${texAsset.byteSize}@${maxSize}`;
       const persisted = this.persistentBlobCache.get(persistKey);
       if (persisted) {
         loadedBlobByTexId.set(texAsset.id, persisted);
@@ -736,6 +769,7 @@ export class ModelLoader {
       const res = await bridge.fetchTextureBlobUrl(manifest.assetId, texAsset.id, {
         kind: 'texture',
         maxSize,
+        absPath: manifest.absPath,
       });
       cached = { blobUrl: res.blobUrl, width: res.width, height: res.height };
       loadedBlobByTexId.set(texAsset.id, cached);
@@ -753,14 +787,26 @@ export class ModelLoader {
       return cached;
     };
 
-    const loadThreeTex = async (url: string, srgb: boolean, flipY: boolean): Promise<THREE.Texture> => {
+    const loadThreeTex = async (
+      url: string,
+      srgb: boolean,
+      flipY: boolean,
+      prevTex?: THREE.Texture | null
+    ): Promise<THREE.Texture> => {
       const img = await loadImageElement(url);
       const tex = new THREE.Texture(img);
       tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       tex.flipY = flipY;
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = 4;
+      tex.wrapS = prevTex?.wrapS ?? THREE.RepeatWrapping;
+      tex.wrapT = prevTex?.wrapT ?? THREE.RepeatWrapping;
+      if (prevTex) {
+        tex.channel = prevTex.channel;
+        tex.repeat.copy(prevTex.repeat);
+        tex.offset.copy(prevTex.offset);
+        tex.rotation = prevTex.rotation;
+        tex.center.copy(prevTex.center);
+      }
+      tex.anisotropy = Math.max(4, prevTex?.anisotropy ?? 4);
       tex.needsUpdate = true;
       return tex;
     };
@@ -772,6 +818,19 @@ export class ModelLoader {
     };
     meta.binding = binding;
     meta.textureFlipY = defaultFlipY;
+
+    // Prevent unmapped pure-white emissiveFactor (common on Blender export_image_format='NONE' live GLBs)
+    // from blowing out the entire model when no emission map is attached yet.
+    if (
+      !binding.textures.emission &&
+      !mat.emissiveMap &&
+      mat.emissive.r > 0.95 &&
+      mat.emissive.g > 0.95 &&
+      mat.emissive.b > 0.95
+    ) {
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 0;
+    }
 
     if (binding.baseColorFactor && !binding.textures.baseColor) {
       mat.map = null;
@@ -833,7 +892,7 @@ export class ModelLoader {
         meta.slotPaths[slot] = texAsset.relPath;
 
         if (slot === 'baseColor') {
-          mat.map = await loadThreeTex(fetched.blobUrl, true, defaultFlipY);
+          mat.map = await loadThreeTex(fetched.blobUrl, true, defaultFlipY, mat.map);
           mat.color.setHex(0xffffff);
           meta.baseColorTex = texAsset;
           meta.baseColorSize = {
@@ -841,7 +900,7 @@ export class ModelLoader {
             y: texAsset.originalHeight || fetched.height,
           };
         } else if (slot === 'normal') {
-          mat.normalMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY);
+          mat.normalMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY, mat.normalMap);
         } else if (slot === 'maskMap') {
           const unpacked = await decodeUnityMaskMap(fetched.blobUrl, defaultFlipY);
           mat.metalnessMap = unpacked.metalnessTex;
@@ -936,22 +995,27 @@ export class ModelLoader {
             );
           }
         } else if (slot === 'orm') {
-          const ormTex = await loadThreeTex(fetched.blobUrl, false, defaultFlipY);
+          const ormTex = await loadThreeTex(
+            fetched.blobUrl,
+            false,
+            defaultFlipY,
+            mat.roughnessMap ?? mat.metalnessMap ?? mat.aoMap
+          );
           mat.aoMap = ormTex;
           mat.roughnessMap = ormTex;
           mat.metalnessMap = ormTex;
           mat.metalness = 1.0;
           mat.roughness = 1.0;
         } else if (slot === 'metallic') {
-          mat.metalnessMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY);
+          mat.metalnessMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY, mat.metalnessMap);
           mat.metalness = 1.0;
         } else if (slot === 'roughness') {
-          mat.roughnessMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY);
+          mat.roughnessMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY, mat.roughnessMap);
           mat.roughness = 1.0;
         } else if (slot === 'ao') {
-          mat.aoMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY);
+          mat.aoMap = await loadThreeTex(fetched.blobUrl, false, defaultFlipY, mat.aoMap);
         } else if (slot === 'emission') {
-          mat.emissiveMap = await loadThreeTex(fetched.blobUrl, true, defaultFlipY);
+          mat.emissiveMap = await loadThreeTex(fetched.blobUrl, true, defaultFlipY, mat.emissiveMap);
           mat.emissive.setHex(0xffffff);
           mat.emissiveIntensity =
             binding.emissionStrength && binding.emissionStrength > 0 ? binding.emissionStrength : 1.35;
@@ -1071,9 +1135,15 @@ export class ModelLoader {
     for (const [mat, binding] of assignments.entries()) {
       // Fast-path for self-contained GLB/GLTF whose material ALREADY carries embedded textures:
       // Record disk slot paths & binding metadata immediately for exact UV passports + live hot-reload
-      // WITHOUT redundantly re-streaming 16x 2K external PNGs over MCP on initial load!
+      // WITHOUT redundantly re-streaming 16x 2K external PNGs over MCP on initial load —
+      // UNLESS an external texture on disk is NEWER than the GLB (live texture edits must always win!).
+      const hasNewerExternalTex = Object.values(binding.textures).some((tid) => {
+        const t = tid ? texById.get(tid) : undefined;
+        return Boolean(t?.mtimeMs && manifest.modelMtimeMs && t.mtimeMs > manifest.modelMtimeMs + 500);
+      });
       const alreadyHasEmbeddedPbr =
         (manifest.format === 'glb' || manifest.format === 'gltf') &&
+        !hasNewerExternalTex &&
         Boolean(mat.map && (mat.map.image as { width?: number } | undefined)?.width);
       if (alreadyHasEmbeddedPbr) {
         const meta = bundle.materialMeta.get(mat.uuid) ?? {
@@ -1082,6 +1152,7 @@ export class ModelLoader {
           textureFlipY: mat.map?.flipY ?? defaultFlipY,
         };
         meta.binding = binding;
+        meta.textureFlipY = mat.map?.flipY ?? defaultFlipY;
         for (const [slot, texId] of Object.entries(binding.textures) as Array<[TextureSlotKind, string]>) {
           const texAsset = texById.get(texId);
           if (!texAsset) continue;
@@ -1123,6 +1194,7 @@ export class ModelLoader {
           const res = await bridge.fetchTextureBlobUrl(manifest.assetId, texAsset.id, {
             kind: 'texture',
             maxSize: Math.min(maxSize || 1024, 1024),
+            absPath: manifest.absPath,
           });
           this.activeBlobUrls.push(res.blobUrl);
           fetched = { blobUrl: res.blobUrl, width: res.width, height: res.height };

@@ -62,6 +62,7 @@ export function RefSplitPanel({
           const res = await bridge.fetchTextureBlobUrl(manifest.assetId, ref.id, {
             kind: 'reference',
             maxSize: 1600,
+            absPath: manifest.absPath,
           });
           if (alive) onCacheRefUrl(ref.id, res.blobUrl);
         } catch {

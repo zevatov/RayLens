@@ -175,22 +175,32 @@ export function extractModelMaterialNames(modelAbsPath: string): string[] {
     const out = new Set<string>();
 
     if (ext === '.fbx') {
-      const cap = Math.min(stat.size, 4 * 1024 * 1024);
       const fd = fs.openSync(modelAbsPath, 'r');
       try {
-        const buf = Buffer.alloc(cap);
-        fs.readSync(fd, buf, 0, cap, 0);
-        const raw = buf.toString('latin1');
-        const binRe = /([A-Za-z0-9_.\- ]{2,80})\x00\x01Material/g;
-        let m: RegExpExecArray | null;
-        while ((m = binRe.exec(raw)) !== null) {
-          const clean = m[1].trim();
-          if (clean && clean !== 'Material') out.add(clean);
-        }
-        const ascRe = /Material::([A-Za-z0-9_.-]{2,80})/g;
-        while ((m = ascRe.exec(raw)) !== null) {
-          const clean = m[1].trim();
-          if (clean && clean !== 'Material') out.add(clean);
+        // Binary FBX often stores Material definitions near the tail of large (> 4 MiB) meshes.
+        // Scan up to 4 MiB from the head AND up to 4 MiB from the tail so multi-material assets never miss slots.
+        const scanSlice = (offset: number, length: number) => {
+          if (length <= 0) return;
+          const buf = Buffer.alloc(length);
+          const bytesRead = fs.readSync(fd, buf, 0, length, offset);
+          const raw = buf.subarray(0, bytesRead).toString('latin1');
+          const binRe = /([A-Za-z0-9_.\- ]{2,80})\x00\x01Material/g;
+          let m: RegExpExecArray | null;
+          while ((m = binRe.exec(raw)) !== null) {
+            const clean = m[1].trim();
+            if (clean && clean !== 'Material') out.add(clean);
+          }
+          const ascRe = /Material::([A-Za-z0-9_.-]{2,80})/g;
+          while ((m = ascRe.exec(raw)) !== null) {
+            const clean = m[1].trim();
+            if (clean && clean !== 'Material') out.add(clean);
+          }
+        };
+        const headCap = Math.min(stat.size, 4 * 1024 * 1024);
+        scanSlice(0, headCap);
+        if (stat.size > headCap) {
+          const tailCap = Math.min(stat.size - headCap, 4 * 1024 * 1024);
+          scanSlice(stat.size - tailCap, tailCap);
         }
       } finally {
         fs.closeSync(fd);
@@ -838,7 +848,8 @@ export function resolveAssetCompanionFiles(
 
   // ── Tier 2: Local folder & filename heuristic resolution ────────────────
   const heuristicGroups = new Map<string, Partial<Record<TextureSlotKind, ResolvedTextureAsset>>>();
-  const QA_OR_BAKE_RE = /^(?:qa[_\-]|baked[_\-]|render[_\-]|screenshot[_\-]|contact[_\-]sheet)|[_\-](?:qa[_\-]?sheet|sheet|preview|turntable|render)$/i;
+  const QA_OR_BAKE_RE =
+    /^(?:qa[_\-]|baked?[_\-]|render[_\-]|screenshot[_\-]|contact[_\-]sheet|debug[_\-]|tmp[_\-]|temp[_\-]|uv[_\-]?debug)|[_\-](?:qa[_\-]?sheet|sheet|preview|turntable|render|debug|tmp|backup)$/i;
 
   for (const tDir of dirs.textureDirs) {
     const isExplicitOrSameDir =

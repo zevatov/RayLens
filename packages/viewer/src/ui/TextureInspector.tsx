@@ -259,6 +259,7 @@ export function TextureInspector({
       const res = await bridge.fetchTextureBlobUrl(manifest.assetId, selectedTex.id, {
         kind: 'texture',
         maxSize: 0,
+        absPath: manifest.absPath,
       });
       setNativeUrl(res.blobUrl);
     } finally {

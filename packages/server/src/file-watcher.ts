@@ -4,6 +4,7 @@ import type { LiveStageState, ResolvedTextureAsset } from '@raylens/shared';
 
 const WATCH_IMAGE_RE = /\.(?:png|jpg|jpeg|webp|tga|bmp)$/i;
 const WATCH_MODEL_RE = /\.(?:glb|gltf|fbx|obj|stl)$/i;
+const IGNORE_NEW_FILE_RE = /^(?:\.|~|tmp[_\-]|temp[_\-]|debug[_\-]|qa[_\-]|bake[_\-]|baked[_\-])|\.(?:tmp|part|swp|meta|bak|blend\d*)$/i;
 
 export interface AssetWatchEvent {
   revision: number;
@@ -179,7 +180,7 @@ export class AssetFileWatcher {
         const w = fs.watch(dir, (_eventType, filename) => {
           if (!filename) return;
           const base = filename.toString();
-          if (base.startsWith('.') || base.endsWith('.tmp') || base.endsWith('.meta')) return;
+          if (base.startsWith('.') || base.endsWith('.tmp') || base.endsWith('.part') || base.endsWith('.meta')) return;
 
           const role = entryMap.get(base);
           if (role) {
@@ -195,6 +196,8 @@ export class AssetFileWatcher {
             this.scheduleFlush();
             return;
           }
+
+          if (IGNORE_NEW_FILE_RE.test(base)) return;
 
           // Detect newly created model files in pending target dir or explicit staging watchDir
           if (detectNewModels && WATCH_MODEL_RE.test(base)) {
@@ -272,7 +275,7 @@ export class AssetFileWatcher {
 
   private scheduleFlush(): void {
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
-    // 90ms debounce for Meshy-speed live updates while coalescing burst OS writes cleanly
+    // 160ms debounce coalesces multi-chunk 4K PNG / GLB / FBX writes cleanly while staying sub-second live
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
       const isGeom = this.pendingGeometry;
@@ -295,7 +298,7 @@ export class AssetFileWatcher {
       };
       this.lastEvent = ev;
       this.onChangeCallback?.(ev);
-    }, 90);
+    }, 160);
   }
 
   public stop(): void {
