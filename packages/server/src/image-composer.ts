@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { PNG } from 'pngjs';
 import type { PinRecord } from '@raylens/shared';
+import { readImageDimensionsSync } from './image-header.js';
 
 type SharpFn = (input?: Buffer | string | { create: { width: number; height: number; channels: 4; background: { r: number; g: number; b: number; alpha: number } } }) => {
   resize: (opts: { width?: number; height?: number; fit?: string; withoutEnlargement?: boolean }) => ReturnType<SharpFn>;
@@ -83,17 +84,21 @@ export async function loadResizedTextureBuffer(
     };
   }
 
-  // Fallback without sharp: return raw bytes directly
+  // Pure-JS fallback without native sharp (cross-platform Marketplace bundles):
+  // Read header dimensions in <0.5ms for PNG/JPEG/WebP/BMP/TGA and stream raw bytes directly.
   const raw = fs.readFileSync(absPath);
-  if (lower.endsWith('.png')) {
-    const parsed = PNG.sync.read(raw);
-    return { buffer: raw, mimeType: 'image/png', width: parsed.width, height: parsed.height };
-  }
+  const dims = readImageDimensionsSync(absPath);
   return {
     buffer: raw,
-    mimeType: lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg',
-    width: 0,
-    height: 0,
+    mimeType:
+      directMime ??
+      (dims.format === 'png'
+        ? 'image/png'
+        : dims.format === 'webp'
+          ? 'image/webp'
+          : 'image/jpeg'),
+    width: dims.width,
+    height: dims.height,
   };
 }
 

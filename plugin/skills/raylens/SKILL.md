@@ -1,6 +1,8 @@
 ---
 name: raylens
 description: Inspect 3D models (.glb, .gltf, .fbx, .obj, .stl) in the native Antigravity side pane, stream live geometry and PBR texture edits in real time (even before the first mesh exists on disk), read human review pins with exact 3D/UV pixel passports, steer camera/lighting/explode/animations, and verify fixes with BEFORE | AFTER comparisons. Trigger whenever the user asks to create, model, preview, inspect, edit, review, annotate, or visually verify 3D assets before engine import.
+license: MIT
+compatibility: Runs locally using Antigravity's bundled Node.js runtime (Node.js 20+). Optional Blender 4.0+ enables FBX-to-GLB caching.
 ---
 
 # RayLens — Live 3D Visual Review & Pinning Workflow
@@ -21,11 +23,18 @@ description: Inspect 3D models (.glb, .gltf, .fbx, .obj, .stl) in the native Ant
 
 ## Live Streaming Protocol (Meshy-Style Real-Time Edits)
 
-1. **Open at Step 0 (even pre-mesh):** Call `open_model({ path: "Assets/.../asset.fbx", referenceImage: "Docs/Concepts/.../ref.png", texturesDir: "Assets/.../Textures/...", watchDir: "_work/...", stageLabel: "Stage 0 · Starting build" })` BEFORE generating meshes or textures. The side pane opens right beside chat showing the 2D reference and live progress.
+1. **Open at Step 0 (even pre-mesh):** Call `open_model({ path: "/abs/path/to/asset.fbx", referenceImage: "/abs/path/to/ref.png", texturesDir: "/abs/path/to/Textures", watchDir: "/abs/path/to/_work", stageLabel: "Stage 0 · Starting build" })` BEFORE generating meshes or textures. The side pane opens right beside chat showing the 2D reference and live progress.
 2. **Stream every Blender stage live (never wait until final export):**
+   The bundled `scripts/raylens_live.py` helper lives in `<plugin-root>/scripts/` (typically `~/.gemini/config/plugins/raylens/scripts` or `.agents/plugins/raylens/scripts`):
    ```python
-   import os, sys
-   sys.path.insert(0, os.path.expanduser("~/.gemini/config/plugins/raylens/scripts"))
+   import pathlib, sys
+   for p in [
+       pathlib.Path.home() / ".gemini/config/plugins/raylens/scripts",
+       pathlib.Path(".agents/plugins/raylens/scripts"),
+   ]:
+       if (p / "raylens_live.py").exists():
+           sys.path.insert(0, str(p))
+           break
    from raylens_live import RayLensLive
 
    rl = RayLensLive(

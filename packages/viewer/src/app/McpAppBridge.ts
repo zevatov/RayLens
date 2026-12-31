@@ -51,7 +51,7 @@ export class McpAppBridge {
 
   constructor(themeEngine: ThemeEngine) {
     this.themeEngine = themeEngine;
-    this.app = new App({ name: 'RayLens', version: '0.3.0' }, {});
+    this.app = new App({ name: 'RayLens', version: '0.3.1' }, {});
   }
 
   public getCapabilities(): HostCapabilityFlags {

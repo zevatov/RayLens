@@ -41,8 +41,11 @@ jobs:
       - name: Verify Zero-Leak security hygiene
         run: npm run security:check
 
+      - name: Validate Antigravity Marketplace plugin manifest & structure
+        run: npm run plugin:validate
+
       - name: Run unit & MCP stdio integration tests
         run: npm test
 
-      - name: Standalone plugin packaging & /tmp MCP smoke test
-        run: RAYLENS_PLUGIN_DIR="${RUNNER_TEMP}/raylens-plugin" ./scripts/install-plugin.sh
+      - name: Portable Marketplace plugin packaging, strict validation & /tmp MCP smoke test
+        run: RAYLENS_PORTABLE=1 RAYLENS_PLUGIN_DIR="${RUNNER_TEMP}/raylens-plugin" ./scripts/install-plugin.sh

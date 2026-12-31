@@ -126,7 +126,7 @@ export function createRayLensServer(options: CreateRayLensServerOptions = {}): {
   });
 
   const server = new McpServer(
-    { name: 'raylens', version: '0.3.0' },
+    { name: 'raylens', version: '0.3.1' },
     {
       capabilities: {
         resources: {},

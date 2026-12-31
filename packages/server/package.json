@@ -1,6 +1,6 @@
 {
   "name": "@raylens/server",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "main": "dist/index.js",
@@ -16,7 +16,7 @@
     "@gltf-transform/extensions": "^4.5.1",
     "@gltf-transform/functions": "^4.5.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@raylens/shared": "0.3.0",
+    "@raylens/shared": "0.3.1",
     "gltf-validator": "^2.0.0-dev.3.10",
     "pngjs": "^7.0.0",
     "zod": "^3.25.76"

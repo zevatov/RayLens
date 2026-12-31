@@ -81,7 +81,7 @@ describe('RayLens MCP Server End-to-End (Stdio Protocol & SEP-1865 Limits)', () 
         VIEWER_HTML,
       ],
     });
-    const client = new Client({ name: 'raylens-test-client', version: '0.3.0' });
+    const client = new Client({ name: 'raylens-test-client', version: '0.3.1' });
     await client.connect(transport);
 
     try {

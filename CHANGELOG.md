@@ -4,6 +4,16 @@ All notable changes to **RayLens** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] — 2026-12-31
+
+### Added
+- **Antigravity Marketplace Readiness (`v1` Schema & Pre-Install Docs):** Added `"$schema": "https://antigravity.google/schemas/v1/plugin.json"`, `author.url`, `homepage`, `repository`, `license`, and `keywords` to `plugin/plugin.json`, trimmed card `description` to 139 characters (within the 120–160 char Marketplace guideline), and added a bundled `plugin/README.md` (with privacy/local-first statement, requirements, included tools, and support links) plus `LICENSE` in installed/release bundles.
+- **Automated Strict Marketplace Validator (`scripts/validate-plugin.mjs` & `npm run plugin:validate`):** Zero-dependency validator verifying every official Antigravity `plugin.json` schema constraint, `README.md`, `mcp_config.json`, `skills/*/SKILL.md` frontmatter matching, `rules/` caps, POSIX `0755` script permissions, `< 10 MiB` strict-CSP viewer HTML, and `--portable` zero-native-binary packaging across CI and Release workflows.
+- **Portable Mode (`RAYLENS_PORTABLE=1`) in `scripts/install-plugin.sh`:** Builds and MCP-smoke-tests a 100% cross-platform bundle (`macOS` / `Linux` / `Windows`, zero native binaries) for Antigravity Marketplace distribution.
+
+### Changed
+- **Faster Pure-JS Texture Fallback & Cross-Platform `mcp_config.json`:** Upgraded the no-`sharp` fallback in `image-composer.ts` to read PNG/JPEG/WebP/BMP/TGA dimensions via `<0.5 ms` header parsing (`readImageDimensionsSync`) instead of full PNG decoding; updated `plugin/mcp_config.json` to pass `["${PLUGIN_ROOT}/dist/server/index.mjs", "--data-dir", "${PLUGIN_DATA}"]`; set `0755` executable mode on `scripts/raylens_live.py`; added `license` & `compatibility` frontmatter + cross-platform `raylens_live.py` discovery in `SKILL.md` and `rules/AGENTS.md`.
+
 ## [0.3.0] — 2026-12-28
 
 ### Added

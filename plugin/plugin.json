@@ -1,15 +1,37 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "raylens",
   "displayName": "RayLens",
-  "version": "0.3.0",
-  "description": "Lightweight local-first 3D WebGL model viewer and visual QA pinning tool (GLB/GLTF/FBX/OBJ/STL) with Unity URP lighting, MaskMap channel unpacking, BVH 3D sphere brushes, exact UV pixel passports, BEFORE|AFTER verification, and native Obsidian Prism theming.",
+  "version": "0.3.1",
+  "description": "Local-first 3D WebGL viewer & visual QA bridge for GLB, GLTF, FBX, OBJ, and STL with PBR maps, live stage streaming, and 3D/UV review pins.",
   "logo": "assets/logo.svg",
-  "author": {
-    "name": "Stanislav Zevatov"
-  },
   "suggestedPrompts": [
     "Open the latest 3D model in RayLens so I can inspect textures and drop review pins",
     "Read all open RayLens pins with UV pixel coordinates and fix the reported texture defects",
     "Show the rigged character in RayLens with skeleton overlay and cycle its animation clips"
+  ],
+  "author": {
+    "name": "Stanislav Zevatov",
+    "url": "https://github.com/zevatov"
+  },
+  "homepage": "https://github.com/zevatov/RayLens#readme",
+  "repository": "https://github.com/zevatov/RayLens",
+  "license": "MIT",
+  "keywords": [
+    "3d",
+    "3d-viewer",
+    "webgl",
+    "threejs",
+    "glb",
+    "gltf",
+    "fbx",
+    "obj",
+    "stl",
+    "pbr",
+    "unity",
+    "blender",
+    "gamedev",
+    "visual-qa",
+    "mcp-app"
   ]
 }
